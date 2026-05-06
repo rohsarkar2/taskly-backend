@@ -17,7 +17,7 @@ const taskSchema = new mongoose.Schema(
     },
     status: {
       type: String,
-      enum: ["pending", "completed"],
+      enum: ["pending", "in-progress", "completed"],
       default: "pending",
     },
     dueDate: {
@@ -29,4 +29,4 @@ const taskSchema = new mongoose.Schema(
   },
 );
 
-export default mongoose.model("Task", taskSchema);
+export const Task = mongoose.model("Task", taskSchema);
