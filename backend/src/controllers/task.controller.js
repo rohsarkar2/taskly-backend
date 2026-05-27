@@ -55,6 +55,7 @@ const createTask = async (req, res) => {
         dueDate: task.dueDate,
         createdAt: task.createdAt,
         updatedAt: task.updatedAt,
+        user: user,
       },
     });
   } catch (err) {
@@ -65,8 +66,21 @@ const createTask = async (req, res) => {
 
 const listTasks = async (req, res) => {
   try {
+    const { page = 1, limit = 10, status } = req.query;
     const userId = req.user._id;
-    const tasks = await Task.find({ user: userId }).sort({ createdAt: -1 });
+    const query = { user: userId };
+    if (status) {
+      query.status = status;
+    }
+
+    // Get total count of tasks matching the query (including status filter)
+    const totalTasks = await Task.countDocuments(query);
+
+    const tasks = await Task.find(query)
+      .sort({ createdAt: -1 })
+      .skip((parseInt(page) - 1) * parseInt(limit))
+      .limit(parseInt(limit));
+
     res.status(200).json({
       tasks: tasks.map((task) => ({
         id: task._id,
@@ -78,6 +92,13 @@ const listTasks = async (req, res) => {
         updatedAt: task.updatedAt,
         userId: userId,
       })),
+      pagination: {
+        currentPage: parseInt(page),
+        limit: parseInt(limit),
+        skip: (parseInt(page) - 1) * parseInt(limit),
+        total: totalTasks,
+        totalPages: Math.ceil(totalTasks / parseInt(limit)),
+      },
     });
   } catch (err) {
     console.error(`Error listing tasks: ${err.message}`);
