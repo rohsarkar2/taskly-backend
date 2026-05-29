@@ -1,5 +1,9 @@
 import { Router } from "express";
-import { createTask, listTasks } from "../controllers/task.controller.js";
+import {
+  createTask,
+  listTasks,
+  getTaskById,
+} from "../controllers/task.controller.js";
 import { verifyToken } from "../middlewares/auth.middleware.js";
 
 const router = Router();
@@ -8,6 +12,7 @@ const router = Router();
 
 router.post("/create", verifyToken, createTask);
 router.get("/list", verifyToken, listTasks);
+router.get("/get/:id", verifyToken, getTaskById);
 // router.put("/update/:id", updateTask);
 // router.delete("/delete/:id", deleteTask);
 

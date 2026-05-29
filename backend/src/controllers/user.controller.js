@@ -1,46 +1,187 @@
 import { User } from "../models/user.model.js";
+import { Organization } from "../models/organization.model.js";
 import jwt from "jsonwebtoken";
 import { REFRESH_TOKEN_SECRET, JWT_SECRET } from "../config/constant.js";
 
-// Register a new user
+// Helper function to generate unique organization ID
+const generateUniqueOrgId = (organizationName) => {
+  // Extract first word from organization name (alphanumeric only)
+  const firstWord = organizationName.split(/\s+/)[0]; // Split by whitespace and take first word
+  const prefix = firstWord.replace(/[^a-zA-Z0-9]/g, "").toUpperCase();
+
+  // Generate 6 random digits
+  const randomDigits = Math.floor(100000 + Math.random() * 900000);
+
+  return `${prefix}-${randomDigits}`;
+};
+
+// Register a new user (Admin or Employee)
 const registerUser = async (req, res) => {
   try {
-    const { name, email, password } = req.body;
+    const { userType } = req.body;
 
-    //basic validation
-    if (!name || !email || !password) {
-      return res.status(400).json({ message: "All fields are required" });
+    // Validate userType
+    if (!userType || !["admin", "employee"].includes(userType)) {
+      return res.status(400).json({
+        message: "Valid userType is required (admin or employee)",
+      });
     }
 
-    // Check if the user already exists
-    const existingUser = await User.findOne({ email });
-    if (existingUser) {
-      return res.status(400).json({ message: "User already exists" });
+    // Handle Admin Registration
+    if (userType === "admin") {
+      const {
+        organizationName,
+        name,
+        email,
+        password,
+        phoneNumber,
+        organizationSize,
+      } = req.body;
+
+      // Validate required fields for admin
+      if (!organizationName || !name || !email || !password) {
+        return res.status(400).json({
+          message:
+            "Organization name, name, email, and password are required for admin registration",
+        });
+      }
+
+      // Check if user already exists
+      const existingUser = await User.findOne({ email });
+      if (existingUser) {
+        return res.status(400).json({ message: "User already exists" });
+      }
+
+      // Generate unique organization ID
+      let uniqueOrgId;
+      let isUnique = false;
+      while (!isUnique) {
+        uniqueOrgId = generateUniqueOrgId(organizationName);
+        const existingOrg = await Organization.findOne({
+          uniqueOrganizationId: uniqueOrgId,
+        });
+        if (!existingOrg) {
+          isUnique = true;
+        }
+      }
+
+      // Create organization first (temporarily without adminId)
+      const organization = new Organization({
+        name: organizationName,
+        uniqueOrganizationId: uniqueOrgId,
+        organizationSize: organizationSize || "Small-Team",
+        adminId: null, // Will be updated after user creation
+      });
+
+      // Create admin user
+      const user = new User({
+        name,
+        email,
+        password,
+        userType: "admin",
+        phoneNumber: phoneNumber || null,
+        organizationId: organization._id,
+        organizationName: organization.name,
+        uniqueOrganizationId: organization.uniqueOrganizationId,
+      });
+
+      await user.save();
+
+      // Update organization with admin ID
+      organization.adminId = user._id;
+      await organization.save();
+
+      // Generate JWT tokens
+      const accessToken = user.generateAuthToken();
+      const refreshToken = user.generateRefreshToken();
+
+      // Store refresh token in database
+      user.refreshToken = refreshToken;
+      await user.save();
+
+      res.status(201).json({
+        message: "Admin registered successfully",
+        user: {
+          id: user._id,
+          name: user.name,
+          email: user.email,
+          userType: user.userType,
+          organizationId: organization._id,
+          organizationName: organization.name,
+          uniqueOrganizationId: organization.uniqueOrganizationId,
+          accessToken: accessToken,
+          refreshToken: refreshToken,
+        },
+      });
     }
+    // Handle Employee Registration
+    else if (userType === "employee") {
+      const { uniqueOrganizationId, name, email, password } = req.body;
 
-    // Create a new user
-    const user = new User({ name, email, password });
-    await user.save();
+      // Validate required fields for employee
+      if (!uniqueOrganizationId || !name || !email || !password) {
+        return res.status(400).json({
+          message:
+            "Unique Organization ID, name, email, and password are required for employee registration",
+        });
+      }
 
-    // Generate JWT tokens
-    const accessToken = user.generateAuthToken();
-    const refreshToken = user.generateRefreshToken();
+      // Check if user already exists
+      const existingUser = await User.findOne({ email });
+      if (existingUser) {
+        return res.status(400).json({ message: "User already exists" });
+      }
 
-    // Store refresh token in database
-    user.refreshToken = refreshToken;
-    await user.save();
+      // Verify organization exists by uniqueOrganizationId
+      const organization = await Organization.findOne({ uniqueOrganizationId });
+      if (!organization) {
+        return res.status(404).json({ message: "Organization not found" });
+      }
 
-    res.status(201).json({
-      message: "User registered successfully",
+      if (!organization.isActive) {
+        return res.status(400).json({ message: "Organization is not active" });
+      }
 
-      user: {
-        id: user._id,
-        name: user.name,
-        email: user.email,
-        accessToken: accessToken,
-        refreshToken: refreshToken,
-      },
-    });
+      // Create employee user
+      const user = new User({
+        name,
+        email,
+        password,
+        userType: "employee",
+        organizationId: organization._id,
+        organizationName: organization.name,
+        uniqueOrganizationId: organization.uniqueOrganizationId,
+      });
+
+      await user.save();
+
+      // Update organization employee count
+      organization.employeeCount += 1;
+      await organization.save();
+
+      // Generate JWT tokens
+      const accessToken = user.generateAuthToken();
+      const refreshToken = user.generateRefreshToken();
+
+      // Store refresh token in database
+      user.refreshToken = refreshToken;
+      await user.save();
+
+      res.status(201).json({
+        message: "Employee registered successfully",
+        user: {
+          id: user._id,
+          name: user.name,
+          email: user.email,
+          userType: user.userType,
+          organizationId: organization._id,
+          organizationName: organization.name,
+          uniqueOrganizationId: organization.uniqueOrganizationId,
+          accessToken: accessToken,
+          refreshToken: refreshToken,
+        },
+      });
+    }
   } catch (err) {
     console.error(`Error registering user: ${err.message}`);
     res.status(500).json({ message: "Server error" });
@@ -52,8 +193,11 @@ const loginUser = async (req, res) => {
   try {
     const { email, password } = req.body;
 
-    // Find the user by email
-    const user = await User.findOne({ email });
+    // Find the user by email and populate organization details
+    const user = await User.findOne({ email }).populate(
+      "organizationId",
+      "name organizationSize uniqueOrganizationId",
+    );
     if (!user) {
       return res.status(400).json({ message: "Invalid email or password" });
     }
@@ -81,6 +225,10 @@ const loginUser = async (req, res) => {
         id: user._id,
         name: user.name,
         email: user.email,
+        userType: user.userType,
+        organizationId: user.organizationId._id,
+        organizationName: user.organizationId.name,
+        uniqueOrganizationId: user.organizationId.uniqueOrganizationId,
         accessToken: accessToken,
         refreshToken: refreshToken,
       },
@@ -134,7 +282,10 @@ const refreshAccessToken = async (req, res) => {
     }
 
     // Find the user and check if the refresh token matches
-    const user = await User.findById(decoded._id);
+    const user = await User.findById(decoded._id).populate(
+      "organizationId",
+      "name organizationSize uniqueOrganizationId",
+    );
     if (!user || user.refreshToken !== refreshToken) {
       return res.status(401).json({ message: "Invalid refresh token" });
     }
@@ -149,6 +300,10 @@ const refreshAccessToken = async (req, res) => {
         id: user._id,
         name: user.name,
         email: user.email,
+        userType: user.userType,
+        organizationId: user.organizationId._id,
+        organizationName: user.organizationId.name,
+        uniqueOrganizationId: user.organizationId.uniqueOrganizationId,
       },
     });
   } catch (err) {
@@ -175,8 +330,11 @@ const userInitialize = async (req, res) => {
         .json({ message: "Invalid or expired access token" });
     }
 
-    // Find the user by ID
-    const user = await User.findById(decoded._id);
+    // Find the user by ID and populate organization details
+    const user = await User.findById(decoded._id).populate(
+      "organizationId",
+      "name organizationSize uniqueOrganizationId",
+    );
     if (!user) {
       return res.status(404).json({ message: "User not found" });
     }
@@ -198,6 +356,10 @@ const userInitialize = async (req, res) => {
         id: user._id,
         name: user.name,
         email: user.email,
+        userType: user.userType,
+        organizationId: user.organizationId._id,
+        organizationName: user.organizationId.name,
+        uniqueOrganizationId: user.organizationId.uniqueOrganizationId,
         accessToken: accessToken,
         refreshToken: refreshToken,
       },

@@ -31,6 +31,28 @@ const userSchema = new mongoose.Schema(
       required: true,
       minLength: 6,
     },
+    userType: {
+      type: String,
+      enum: ["admin", "employee"],
+      required: true,
+    },
+    organizationId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "Organization",
+      required: true,
+    },
+    organizationName: {
+      type: String,
+      required: true,
+    },
+    uniqueOrganizationId: {
+      type: String,
+    },
+    phoneNumber: {
+      type: String,
+      trim: true,
+      default: null,
+    },
     loggedIn: {
       type: Boolean,
       default: false,
@@ -65,6 +87,8 @@ userSchema.methods.generateAuthToken = function () {
     {
       _id: this._id,
       email: this.email,
+      userType: this.userType,
+      organizationId: this.organizationId,
     },
     JWT_SECRET,
     { expiresIn: JWT_EXPIRES_IN },

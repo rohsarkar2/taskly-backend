@@ -106,4 +106,38 @@ const listTasks = async (req, res) => {
   }
 };
 
-export { createTask, listTasks };
+const getTaskById = async (req, res) => {
+  try {
+    const { id } = req.params;
+    const userId = req.user._id;
+
+    //find the user by ID
+    const user = await User.findById(userId).select("-password -refreshToken");
+
+    if (!user) {
+      return res.status(404).json({ message: "User not found" });
+    }
+
+    const task = await Task.findOne({ _id: id, user: userId });
+
+    if (!task) {
+      return res.status(404).json({ message: "Task not found" });
+    }
+
+    res.status(200).json({
+      id: task._id,
+      title: task.title,
+      description: task.description,
+      status: task.status,
+      dueDate: task.dueDate,
+      createdAt: task.createdAt,
+      updatedAt: task.updatedAt,
+      user: user,
+    });
+  } catch (err) {
+    console.error(`Error fetching task by ID: ${err.message}`);
+    res.status(500).json({ message: "Server error" });
+  }
+};
+
+export { createTask, listTasks, getTaskById };
