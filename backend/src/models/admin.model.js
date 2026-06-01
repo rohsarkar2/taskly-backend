@@ -8,7 +8,7 @@ import {
   REFRESH_TOKEN_EXPIRES_IN,
 } from "../config/constant.js";
 
-const userSchema = new mongoose.Schema(
+const adminSchema = new mongoose.Schema(
   {
     name: {
       type: String,
@@ -31,11 +31,6 @@ const userSchema = new mongoose.Schema(
       required: true,
       minLength: 6,
     },
-    userType: {
-      type: String,
-      enum: ["admin", "employee"],
-      required: true,
-    },
     organizationId: {
       type: mongoose.Schema.Types.ObjectId,
       ref: "Organization",
@@ -47,6 +42,7 @@ const userSchema = new mongoose.Schema(
     },
     uniqueOrganizationId: {
       type: String,
+      required: true,
     },
     phoneNumber: {
       type: String,
@@ -67,8 +63,8 @@ const userSchema = new mongoose.Schema(
   },
 );
 
-// Pre-save hook to hash the password before saving the user
-userSchema.pre("save", async function () {
+// Pre-save hook to hash the password before saving the admin
+adminSchema.pre("save", async function () {
   if (!this.isModified("password")) {
     return;
   }
@@ -77,17 +73,17 @@ userSchema.pre("save", async function () {
 });
 
 // Method to compare the provided password with the hashed password in the database
-userSchema.methods.comparePassword = async function (password) {
+adminSchema.methods.comparePassword = async function (password) {
   return await bcrypt.compare(password, this.password);
 };
 
 // Method to generate JWT access token
-userSchema.methods.generateAuthToken = function () {
+adminSchema.methods.generateAuthToken = function () {
   const token = jwt.sign(
     {
       _id: this._id,
       email: this.email,
-      userType: this.userType,
+      userType: "admin",
       organizationId: this.organizationId,
     },
     JWT_SECRET,
@@ -97,7 +93,7 @@ userSchema.methods.generateAuthToken = function () {
 };
 
 // Method to generate refresh token
-userSchema.methods.generateRefreshToken = function () {
+adminSchema.methods.generateRefreshToken = function () {
   const token = jwt.sign(
     {
       _id: this._id,
@@ -108,4 +104,4 @@ userSchema.methods.generateRefreshToken = function () {
   return token;
 };
 
-export const User = mongoose.model("User", userSchema);
+export const Admin = mongoose.model("Admin", adminSchema);

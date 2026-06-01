@@ -1,5 +1,6 @@
 import jwt from "jsonwebtoken";
-import { User } from "../models/user.model.js";
+import { Admin } from "../models/admin.model.js";
+import { Employee } from "../models/employee.model.js";
 import { JWT_SECRET } from "../config/constant.js";
 
 export const verifyToken = async (req, res, next) => {
@@ -14,17 +15,25 @@ export const verifyToken = async (req, res, next) => {
     // Verify the token
     const decoded = jwt.verify(token, JWT_SECRET);
 
-    // Find the user by ID from the decoded token
-    const user = await User.findById(decoded._id).select(
-      "-password -refreshToken --createdAt -updatedAt",
-    );
+    // Determine which model to query based on userType in token
+    let user;
+    if (decoded.userType === "admin") {
+      user = await Admin.findById(decoded._id).select(
+        "-password -refreshToken -createdAt -updatedAt",
+      );
+    } else if (decoded.userType === "employee") {
+      user = await Employee.findById(decoded._id).select(
+        "-password -refreshToken -createdAt -updatedAt",
+      );
+    }
 
     if (!user) {
       return res.status(401).json({ message: "Invalid access token" });
     }
 
-    // Attach user to request object
+    // Attach user to request object with userType from token
     req.user = user;
+    req.userType = decoded.userType;
     next();
   } catch (err) {
     if (err.name === "TokenExpiredError") {
@@ -36,4 +45,30 @@ export const verifyToken = async (req, res, next) => {
     console.error(`Error verifying token: ${err.message}`);
     return res.status(500).json({ message: "Server error" });
   }
+};
+
+// Middleware to verify admin access
+export const verifyAdmin = (req, res, next) => {
+  if (!req.user) {
+    return res.status(401).json({ message: "Authentication required" });
+  }
+
+  if (req.userType !== "admin") {
+    return res.status(403).json({ message: "Admin access required" });
+  }
+
+  next();
+};
+
+// Middleware to verify employee access
+export const verifyEmployee = (req, res, next) => {
+  if (!req.user) {
+    return res.status(401).json({ message: "Authentication required" });
+  }
+
+  if (req.userType !== "employee") {
+    return res.status(403).json({ message: "Employee access required" });
+  }
+
+  next();
 };
