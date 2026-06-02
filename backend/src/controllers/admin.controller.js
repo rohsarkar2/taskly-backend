@@ -158,6 +158,64 @@ const loginAdmin = async (req, res) => {
   }
 };
 
+//Admin Details
+const getAdminDetails = async (req, res) => {
+  try {
+    const user = req.user; // User is already attached to req by verifyToken middleware
+
+    // Populate organization details
+    await user.populate(
+      "organizationId",
+      "name organizationSize uniqueOrganizationId",
+    );
+
+    res.status(200).json({
+      message: "Admin details retrieved successfully",
+      user: {
+        id: user._id,
+        name: user.name,
+        email: user.email,
+        userType: "admin",
+        organizationId: user.organizationId._id,
+        organizationName: user.organizationId.name,
+        uniqueOrganizationId: user.organizationId.uniqueOrganizationId,
+      },
+    });
+  } catch (err) {
+    console.error(`Error retrieving admin details: ${err.message}`);
+    res.status(500).json({ message: "Server error" });
+  }
+};
+
+//Organization Details (for admin)
+const getOrganizationDetails = async (req, res) => {
+  try {
+    const user = req.user; // User is already attached to req by verifyToken middleware
+
+    // Populate organization details
+    const organization = await Organization.findById(
+      user.organizationId,
+    ).select("-adminId -createdAt -updatedAt");
+
+    if (!organization) {
+      return res.status(404).json({ message: "Organization not found" });
+    }
+
+    res.status(200).json({
+      message: "Organization details retrieved successfully",
+      organization: {
+        id: organization._id,
+        name: organization.name,
+        uniqueOrganizationId: organization.uniqueOrganizationId,
+        organizationSize: organization.organizationSize,
+      },
+    });
+  } catch (err) {
+    console.error(`Error retrieving organization details: ${err.message}`);
+    res.status(500).json({ message: "Server error" });
+  }
+};
+
 // Admin Logout
 const logoutAdmin = async (req, res) => {
   try {
@@ -228,4 +286,11 @@ const refreshAdminToken = async (req, res) => {
   }
 };
 
-export { registerAdmin, loginAdmin, logoutAdmin, refreshAdminToken };
+export {
+  registerAdmin,
+  loginAdmin,
+  getAdminDetails,
+  getOrganizationDetails,
+  logoutAdmin,
+  refreshAdminToken,
+};
