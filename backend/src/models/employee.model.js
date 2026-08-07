@@ -1,11 +1,17 @@
 import mongoose from "mongoose";
 import bcrypt from "bcrypt";
+import crypto from "crypto";
 import jwt from "jsonwebtoken";
 import {
   JWT_SECRET,
   JWT_EXPIRES_IN,
   REFRESH_TOKEN_SECRET,
   REFRESH_TOKEN_EXPIRES_IN,
+  RESET_TOKEN_EXPIRES_MS,
+  EMPLOYEE_ROLES,
+  EMPLOYEE_STATUS,
+  EMPLOYEE_STATUSES,
+  ROLES,
 } from "../config/constant.js";
 
 const employeeSchema = new mongoose.Schema(
@@ -22,7 +28,7 @@ const employeeSchema = new mongoose.Schema(
       lowercase: true,
       trim: true,
       match: [
-        /^\w+([.-]?\w+)*@\w+([.-]?\w+)*(\.\w{2,3})+$/,
+        /^\w+([.-]?\w+)*@\w+([.-]?\w+)*(\.\w{2,})+$/,
         "Please enter a valid email address",
       ],
     },
@@ -35,6 +41,7 @@ const employeeSchema = new mongoose.Schema(
       type: mongoose.Schema.Types.ObjectId,
       ref: "Organization",
       required: true,
+      index: true,
     },
     organizationName: {
       type: String,
@@ -49,19 +56,78 @@ const employeeSchema = new mongoose.Schema(
       trim: true,
       default: null,
     },
+    avatar: {
+      type: String,
+      default: null,
+    },
+    designation: {
+      type: String,
+      trim: true,
+      default: null,
+    },
+    department: {
+      type: String,
+      trim: true,
+      default: null,
+    },
+    // Every employee joins as a team member and is promoted on approval.
+    role: {
+      type: String,
+      enum: EMPLOYEE_ROLES,
+      default: ROLES.TEAM_MEMBER,
+      index: true,
+    },
+    status: {
+      type: String,
+      enum: EMPLOYEE_STATUSES,
+      default: EMPLOYEE_STATUS.PENDING,
+      index: true,
+    },
+    approvedBy: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "Admin",
+      default: null,
+    },
+    approvedAt: { type: Date, default: null },
+    rejectedBy: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "Admin",
+      default: null,
+    },
+    rejectedAt: { type: Date, default: null },
+    rejectionReason: { type: String, default: null },
+    suspendedAt: { type: Date, default: null },
+    suspensionReason: { type: String, default: null },
     loggedIn: {
       type: Boolean,
       default: false,
     },
+    lastLoginAt: {
+      type: Date,
+      default: null,
+    },
     refreshToken: {
       type: String,
       default: null,
+    },
+    passwordResetToken: {
+      type: String,
+      default: null,
+      select: false,
+    },
+    passwordResetExpires: {
+      type: Date,
+      default: null,
+      select: false,
     },
   },
   {
     timestamps: true,
   },
 );
+
+employeeSchema.index({ organizationId: 1, status: 1 });
+employeeSchema.index({ organizationId: 1, role: 1 });
 
 // Pre-save hook to hash the password before saving the employee
 employeeSchema.pre("save", async function () {
@@ -79,29 +145,69 @@ employeeSchema.methods.comparePassword = async function (password) {
 
 // Method to generate JWT access token
 employeeSchema.methods.generateAuthToken = function () {
-  const token = jwt.sign(
+  return jwt.sign(
     {
       _id: this._id,
       email: this.email,
       userType: "employee",
+      role: this.role,
       organizationId: this.organizationId,
     },
     JWT_SECRET,
     { expiresIn: JWT_EXPIRES_IN },
   );
-  return token;
 };
 
-// Method to generate refresh token
+/**
+ * Generates a refresh token.
+ *
+ * `jti` is random so every issue produces a distinct token string. Without it
+ * two refreshes inside the same second would sign an identical payload — `iat`
+ * only has second resolution — and rotation would silently be a no-op.
+ */
 employeeSchema.methods.generateRefreshToken = function () {
-  const token = jwt.sign(
+  return jwt.sign(
     {
       _id: this._id,
+      userType: "employee",
+      jti: crypto.randomBytes(16).toString("hex"),
     },
     REFRESH_TOKEN_SECRET,
     { expiresIn: REFRESH_TOKEN_EXPIRES_IN },
   );
-  return token;
+};
+
+employeeSchema.methods.createPasswordResetToken = function () {
+  const rawToken = crypto.randomBytes(32).toString("hex");
+  this.passwordResetToken = crypto
+    .createHash("sha256")
+    .update(rawToken)
+    .digest("hex");
+  this.passwordResetExpires = new Date(Date.now() + RESET_TOKEN_EXPIRES_MS);
+  return rawToken;
+};
+
+employeeSchema.methods.toPublicJSON = function () {
+  return {
+    id: this._id,
+    name: this.name,
+    email: this.email,
+    userType: "employee",
+    role: this.role,
+    status: this.status,
+    phoneNumber: this.phoneNumber,
+    avatar: this.avatar,
+    designation: this.designation,
+    department: this.department,
+    organizationId: this.organizationId?._id || this.organizationId,
+    organizationName: this.organizationId?.name || this.organizationName,
+    uniqueOrganizationId:
+      this.organizationId?.uniqueOrganizationId || this.uniqueOrganizationId,
+    approvedAt: this.approvedAt,
+    lastLoginAt: this.lastLoginAt,
+    createdAt: this.createdAt,
+  };
 };
 
 export const Employee = mongoose.model("Employee", employeeSchema);
+export default Employee;

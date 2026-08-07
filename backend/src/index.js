@@ -1,23 +1,40 @@
 import dotenv from "dotenv";
-import connectDB from "./config/database.js";
-import app from "./app.js";
 
+// Loaded before anything else imports config/constant.js, which reads
+// process.env at module-evaluation time.
 dotenv.config({ path: "./.env" });
+
+const { default: connectDB } = await import("./config/database.js");
+const { default: app } = await import("./app.js");
+const { startSchedulers } = await import("./services/scheduler.service.js");
+
+const PORT = process.env.PORT || 8000;
 
 const startServer = async () => {
   try {
     await connectDB();
 
-    app.on("error", (err) => {
-      console.error(`Server error: ${err.message}`);
-      throw err;
+    const server = app.listen(PORT, () => {
+      console.log(`Taskly backend running on port ${PORT}`);
     });
 
-    app.listen(process.env.PORT || 8000, () => {
-      console.log(`Server running on port ${process.env.PORT || 8000}`);
+    server.on("error", (err) => {
+      console.error(`Server error: ${err.message}`);
+      process.exit(1);
     });
+
+    startSchedulers();
+
+    const shutdown = (signal) => {
+      console.log(`${signal} received, shutting down gracefully...`);
+      server.close(() => process.exit(0));
+      // Force-exit if connections do not drain in time.
+      setTimeout(() => process.exit(1), 10000).unref();
+    };
+    process.on("SIGTERM", () => shutdown("SIGTERM"));
+    process.on("SIGINT", () => shutdown("SIGINT"));
   } catch (err) {
-    console.error(`Error: ${err.message}`);
+    console.error(`Failed to start server: ${err.message}`);
     process.exit(1);
   }
 };
