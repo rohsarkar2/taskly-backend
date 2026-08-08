@@ -13,9 +13,12 @@ import {
   verifyRefreshToken,
   extractToken,
   hashResetToken,
+  secretsMatch,
+  clearPasswordReset,
 } from "../../services/auth.service.js";
 import { recordActivity } from "../../services/activity.service.js";
-import { ACTIVITY_ACTION } from "../../config/constant.js";
+import { sendPasswordResetOtp } from "../../services/email.service.js";
+import { ACTIVITY_ACTION, RESET_OTP_MAX_ATTEMPTS } from "../../config/constant.js";
 
 /**
  * Builds a human-friendly organization id such as `ACME-482913`.
@@ -246,8 +249,10 @@ export const changeAdminPassword = asyncHandler(async (req, res) => {
 /**
  * POST /api/v1/admin/auth/forgot-password
  *
+ * Step 1 of 3. Issues a six-digit OTP.
+ *
  * Always answers 200 so the endpoint cannot confirm whether an email is
- * registered. In development the raw token is echoed back because there is no
+ * registered. In development the raw code is echoed back because there is no
  * mail transport wired up yet.
  */
 export const forgotAdminPassword = asyncHandler(async (req, res) => {
@@ -256,22 +261,93 @@ export const forgotAdminPassword = asyncHandler(async (req, res) => {
 
   const admin = await Admin.findOne({ email: assertEmail(email) });
   const genericMessage =
-    "If an account exists for that email, a password reset link has been sent.";
+    "If an account exists for that email, a verification code has been sent.";
 
   if (!admin) return sendSuccess(res, 200, genericMessage);
 
-  const rawToken = admin.createPasswordResetToken();
+  const rawOtp = admin.createPasswordResetOtp();
+  // Requesting a new code cancels any token an earlier verification handed out.
+  admin.passwordResetToken = null;
+  admin.passwordResetExpires = null;
   await admin.save();
+
+  // Not awaited: see the note on sendPasswordResetOtp. Waiting on SMTP here
+  // would make this endpoint slower for real accounts than for made-up ones.
+  sendPasswordResetOtp({
+    to: admin.email,
+    name: admin.name,
+    otp: rawOtp,
+    organizationName: admin.organizationName,
+  });
 
   return sendSuccess(res, 200, genericMessage, {
     ...(process.env.NODE_ENV !== "production"
-      ? { resetToken: rawToken, expiresAt: admin.passwordResetExpires }
+      ? { otp: rawOtp, expiresAt: admin.passwordResetOtpExpires }
       : {}),
   });
 });
 
 /**
+ * POST /api/v1/admin/auth/verify-reset-otp
+ *
+ * Step 2 of 3. Trades a correct OTP for the short-lived token that step 3
+ * consumes, and burns the OTP either way — on success, or once the attempt
+ * budget is spent.
+ *
+ * Unlike the token lookup below, this has to find the account by email before
+ * it can check anything, so every failure path answers with the same message to
+ * avoid confirming which addresses are registered.
+ */
+export const verifyAdminResetOtp = asyncHandler(async (req, res) => {
+  const { email, otp } = req.body;
+  assertRequired(req.body, ["email", "otp"]);
+
+  const admin = await Admin.findOne({ email: assertEmail(email) }).select(
+    "+passwordResetOtp +passwordResetOtpExpires +passwordResetOtpAttempts",
+  );
+
+  const rejection = new ApiError(
+    400,
+    "The verification code is invalid or has expired",
+  );
+
+  if (
+    !admin?.passwordResetOtp ||
+    !admin.passwordResetOtpExpires ||
+    admin.passwordResetOtpExpires <= new Date()
+  ) {
+    throw rejection;
+  }
+
+  if (!secretsMatch(hashResetToken(otp), admin.passwordResetOtp)) {
+    admin.passwordResetOtpAttempts += 1;
+    const exhausted = admin.passwordResetOtpAttempts >= RESET_OTP_MAX_ATTEMPTS;
+    if (exhausted) clearPasswordReset(admin);
+    await admin.save();
+
+    throw exhausted
+      ? new ApiError(
+          400,
+          "Too many incorrect attempts. Please request a new verification code.",
+        )
+      : rejection;
+  }
+
+  clearPasswordReset(admin);
+  const rawToken = admin.createPasswordResetToken();
+  await admin.save();
+
+  return sendSuccess(res, 200, "Verification code accepted", {
+    resetToken: rawToken,
+    expiresAt: admin.passwordResetExpires,
+  });
+});
+
+/**
  * POST /api/v1/admin/auth/reset-password
+ *
+ * Step 3 of 3. Takes the token minted by `verify-reset-otp`, never the OTP —
+ * the code alone cannot change a password.
  */
 export const resetAdminPassword = asyncHandler(async (req, res) => {
   const { token, newPassword } = req.body;
@@ -293,8 +369,7 @@ export const resetAdminPassword = asyncHandler(async (req, res) => {
   );
 
   admin.password = newPassword;
-  admin.passwordResetToken = null;
-  admin.passwordResetExpires = null;
+  clearPasswordReset(admin);
   admin.refreshToken = null;
   admin.loggedIn = false;
   await admin.save();

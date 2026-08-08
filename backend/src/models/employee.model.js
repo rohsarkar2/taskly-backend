@@ -8,6 +8,8 @@ import {
   REFRESH_TOKEN_SECRET,
   REFRESH_TOKEN_EXPIRES_IN,
   RESET_TOKEN_EXPIRES_MS,
+  RESET_OTP_LENGTH,
+  RESET_OTP_EXPIRES_MS,
   EMPLOYEE_ROLES,
   EMPLOYEE_STATUS,
   EMPLOYEE_STATUSES,
@@ -110,6 +112,23 @@ const employeeSchema = new mongoose.Schema(
       type: String,
       default: null,
     },
+    // Hash of the six-digit code mailed out by forgot-password.
+    passwordResetOtp: {
+      type: String,
+      default: null,
+      select: false,
+    },
+    passwordResetOtpExpires: {
+      type: Date,
+      default: null,
+      select: false,
+    },
+    passwordResetOtpAttempts: {
+      type: Number,
+      default: 0,
+      select: false,
+    },
+    // Issued only once the OTP above has been verified.
     passwordResetToken: {
       type: String,
       default: null,
@@ -177,6 +196,28 @@ employeeSchema.methods.generateRefreshToken = function () {
   );
 };
 
+/**
+ * Creates the single-use OTP that starts a password reset. Only the hash is
+ * persisted, and the attempt counter is reset so a fresh code always gets a
+ * full budget of tries. `randomInt` rather than `Math.random`: the code is a
+ * credential, so it has to be unpredictable, not merely spread out.
+ */
+employeeSchema.methods.createPasswordResetOtp = function () {
+  const ceiling = 10 ** RESET_OTP_LENGTH;
+  const rawOtp = String(crypto.randomInt(0, ceiling)).padStart(
+    RESET_OTP_LENGTH,
+    "0",
+  );
+  this.passwordResetOtp = crypto
+    .createHash("sha256")
+    .update(rawOtp)
+    .digest("hex");
+  this.passwordResetOtpExpires = new Date(Date.now() + RESET_OTP_EXPIRES_MS);
+  this.passwordResetOtpAttempts = 0;
+  return rawOtp;
+};
+
+/** Issued only after an OTP has been verified. */
 employeeSchema.methods.createPasswordResetToken = function () {
   const rawToken = crypto.randomBytes(32).toString("hex");
   this.passwordResetToken = crypto

@@ -8,6 +8,7 @@ import {
   initializeEmployee,
   changeEmployeePassword,
   forgotEmployeePassword,
+  verifyEmployeeResetOtp,
   resetEmployeePassword,
 } from "../controllers/employee/auth.controller.js";
 
@@ -80,6 +81,7 @@ import {
 import {
   authLimiter,
   passwordResetLimiter,
+  otpVerifyLimiter,
 } from "../middlewares/rateLimit.middleware.js";
 import {
   uploadAvatar,
@@ -98,6 +100,7 @@ router.post("/auth/register", authLimiter, registerEmployee);
 router.post("/auth/login", authLimiter, loginEmployee);
 router.post("/auth/refresh-token", refreshEmployeeToken);
 router.post("/auth/forgot-password", passwordResetLimiter, forgotEmployeePassword);
+router.post("/auth/verify-reset-otp", otpVerifyLimiter, verifyEmployeeResetOtp);
 router.post("/auth/reset-password", passwordResetLimiter, resetEmployeePassword);
 
 // Authenticated, but reachable while the account is still pending approval.

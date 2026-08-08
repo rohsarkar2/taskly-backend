@@ -8,6 +8,8 @@ import {
   REFRESH_TOKEN_SECRET,
   REFRESH_TOKEN_EXPIRES_IN,
   RESET_TOKEN_EXPIRES_MS,
+  RESET_OTP_LENGTH,
+  RESET_OTP_EXPIRES_MS,
   ROLES,
 } from "../config/constant.js";
 
@@ -79,6 +81,23 @@ const adminSchema = new mongoose.Schema(
       type: String,
       default: null,
     },
+    // Hash of the six-digit code mailed out by forgot-password.
+    passwordResetOtp: {
+      type: String,
+      default: null,
+      select: false,
+    },
+    passwordResetOtpExpires: {
+      type: Date,
+      default: null,
+      select: false,
+    },
+    passwordResetOtpAttempts: {
+      type: Number,
+      default: 0,
+      select: false,
+    },
+    // Issued only once the OTP above has been verified.
     passwordResetToken: {
       type: String,
       default: null,
@@ -144,8 +163,32 @@ adminSchema.methods.generateRefreshToken = function () {
 };
 
 /**
- * Creates a single-use reset token. The raw token is returned to the caller and
- * only its hash is persisted, so a database leak cannot be replayed.
+ * Creates the single-use OTP that starts a password reset. Only the hash is
+ * persisted, so a database leak cannot be replayed, and the attempt counter is
+ * reset so a fresh code always gets a full budget of tries.
+ *
+ * `randomInt` is used rather than `Math.random` because the code is a
+ * credential — it has to be unpredictable, not merely spread out.
+ */
+adminSchema.methods.createPasswordResetOtp = function () {
+  const ceiling = 10 ** RESET_OTP_LENGTH;
+  const rawOtp = String(crypto.randomInt(0, ceiling)).padStart(
+    RESET_OTP_LENGTH,
+    "0",
+  );
+  this.passwordResetOtp = crypto
+    .createHash("sha256")
+    .update(rawOtp)
+    .digest("hex");
+  this.passwordResetOtpExpires = new Date(Date.now() + RESET_OTP_EXPIRES_MS);
+  this.passwordResetOtpAttempts = 0;
+  return rawOtp;
+};
+
+/**
+ * Creates a single-use reset token, handed out only after an OTP has been
+ * verified. The raw token is returned to the caller and only its hash is
+ * persisted, so a database leak cannot be replayed.
  */
 adminSchema.methods.createPasswordResetToken = function () {
   const rawToken = crypto.randomBytes(32).toString("hex");

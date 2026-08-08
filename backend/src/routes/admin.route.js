@@ -9,6 +9,7 @@ import {
   refreshAdminToken,
   changeAdminPassword,
   forgotAdminPassword,
+  verifyAdminResetOtp,
   resetAdminPassword,
 } from "../controllers/admin/auth.controller.js";
 
@@ -115,6 +116,7 @@ import { verifyToken, verifyAdmin } from "../middlewares/auth.middleware.js";
 import {
   authLimiter,
   passwordResetLimiter,
+  otpVerifyLimiter,
   reportLimiter,
 } from "../middlewares/rateLimit.middleware.js";
 import {
@@ -134,6 +136,7 @@ router.post("/auth/register", authLimiter, registerAdmin);
 router.post("/auth/login", authLimiter, loginAdmin);
 router.post("/auth/refresh-token", refreshAdminToken);
 router.post("/auth/forgot-password", passwordResetLimiter, forgotAdminPassword);
+router.post("/auth/verify-reset-otp", otpVerifyLimiter, verifyAdminResetOtp);
 router.post("/auth/reset-password", passwordResetLimiter, resetAdminPassword);
 
 // Every route below requires an authenticated admin.

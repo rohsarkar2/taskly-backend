@@ -35,6 +35,23 @@ export const passwordResetLimiter = rateLimit({
   ),
 });
 
+/**
+ * OTP verification needs its own budget: it must allow a few honest typos
+ * without sharing the tight hourly quota that `passwordResetLimiter` puts on
+ * *requesting* a code. Per-account guessing is capped separately by
+ * `RESET_OTP_MAX_ATTEMPTS`; this only bounds how fast one IP can try.
+ */
+export const otpVerifyLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 15,
+  standardHeaders: true,
+  legacyHeaders: false,
+  skipSuccessfulRequests: true,
+  handler: jsonHandler(
+    "Too many verification attempts. Please try again in 15 minutes.",
+  ),
+});
+
 /** Report generation is expensive, so it gets its own budget. */
 export const reportLimiter = rateLimit({
   windowMs: 10 * 60 * 1000,

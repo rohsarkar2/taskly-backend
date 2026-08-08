@@ -1,5 +1,8 @@
 export const DB_NAME = "Taskly";
 
+// Product name, used in email subjects, bodies and the From header.
+export const APP_NAME = process.env.APP_NAME || "Taskly";
+
 // JWT Configuration
 export const JWT_SECRET =
   process.env.JWT_SECRET || "your-secret-key-change-this-in-production";
@@ -10,8 +13,16 @@ export const REFRESH_TOKEN_SECRET =
 export const REFRESH_TOKEN_EXPIRES_IN =
   process.env.REFRESH_TOKEN_EXPIRES_IN || "30d";
 
-// Password reset token lifetime (milliseconds)
-export const RESET_TOKEN_EXPIRES_MS = 1000 * 60 * 30; // 30 minutes
+// Password reset OTP. Six digits is only a million combinations, so the short
+// lifetime and the per-account attempt cap below are what actually keep it from
+// being guessed — the IP rate limiter alone would not.
+export const RESET_OTP_LENGTH = 6;
+export const RESET_OTP_EXPIRES_MS = 1000 * 60 * 10; // 10 minutes
+export const RESET_OTP_MAX_ATTEMPTS = 5;
+
+// Lifetime of the token handed out once an OTP has been verified. It only has
+// to survive the hop from the "enter code" screen to the "new password" screen.
+export const RESET_TOKEN_EXPIRES_MS = 1000 * 60 * 15; // 15 minutes
 
 // Employee roles. Ordered from most to least privileged so that role
 // comparisons can use the index in this array.

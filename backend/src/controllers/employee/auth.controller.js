@@ -14,14 +14,18 @@ import {
   verifyRefreshToken,
   extractToken,
   hashResetToken,
+  secretsMatch,
+  clearPasswordReset,
 } from "../../services/auth.service.js";
 import { recordActivity } from "../../services/activity.service.js";
 import { notify } from "../../services/notification.service.js";
+import { sendPasswordResetOtp } from "../../services/email.service.js";
 import {
   ACTIVITY_ACTION,
   EMPLOYEE_STATUS,
   NOTIFICATION_TYPE,
   ROLES,
+  RESET_OTP_MAX_ATTEMPTS,
 } from "../../config/constant.js";
 
 /**
@@ -251,28 +255,104 @@ export const changeEmployeePassword = asyncHandler(async (req, res) => {
   return sendSuccess(res, 200, "Password changed successfully. Please log in again.");
 });
 
-/** POST /api/v1/employee/auth/forgot-password */
+/**
+ * POST /api/v1/employee/auth/forgot-password
+ *
+ * Step 1 of 3. Issues a six-digit OTP. Always answers 200 so the endpoint
+ * cannot confirm whether an email is registered; the raw code is echoed back
+ * outside production because no mail transport is wired up yet.
+ */
 export const forgotEmployeePassword = asyncHandler(async (req, res) => {
   const { email } = req.body;
   assertRequired(req.body, ["email"]);
 
   const employee = await Employee.findOne({ email: assertEmail(email) });
   const genericMessage =
-    "If an account exists for that email, a password reset link has been sent.";
+    "If an account exists for that email, a verification code has been sent.";
 
   if (!employee) return sendSuccess(res, 200, genericMessage);
 
-  const rawToken = employee.createPasswordResetToken();
+  const rawOtp = employee.createPasswordResetOtp();
+  // Requesting a new code cancels any token an earlier verification handed out.
+  employee.passwordResetToken = null;
+  employee.passwordResetExpires = null;
   await employee.save();
+
+  // Not awaited: see the note on sendPasswordResetOtp. Waiting on SMTP here
+  // would make this endpoint slower for real accounts than for made-up ones.
+  sendPasswordResetOtp({
+    to: employee.email,
+    name: employee.name,
+    otp: rawOtp,
+    organizationName: employee.organizationName,
+  });
 
   return sendSuccess(res, 200, genericMessage, {
     ...(process.env.NODE_ENV !== "production"
-      ? { resetToken: rawToken, expiresAt: employee.passwordResetExpires }
+      ? { otp: rawOtp, expiresAt: employee.passwordResetOtpExpires }
       : {}),
   });
 });
 
-/** POST /api/v1/employee/auth/reset-password */
+/**
+ * POST /api/v1/employee/auth/verify-reset-otp
+ *
+ * Step 2 of 3. Trades a correct OTP for the short-lived token that step 3
+ * consumes, and burns the OTP either way — on success, or once the attempt
+ * budget is spent. Every failure path answers identically so the endpoint
+ * cannot be used to discover which addresses are registered.
+ */
+export const verifyEmployeeResetOtp = asyncHandler(async (req, res) => {
+  const { email, otp } = req.body;
+  assertRequired(req.body, ["email", "otp"]);
+
+  const employee = await Employee.findOne({ email: assertEmail(email) }).select(
+    "+passwordResetOtp +passwordResetOtpExpires +passwordResetOtpAttempts",
+  );
+
+  const rejection = new ApiError(
+    400,
+    "The verification code is invalid or has expired",
+  );
+
+  if (
+    !employee?.passwordResetOtp ||
+    !employee.passwordResetOtpExpires ||
+    employee.passwordResetOtpExpires <= new Date()
+  ) {
+    throw rejection;
+  }
+
+  if (!secretsMatch(hashResetToken(otp), employee.passwordResetOtp)) {
+    employee.passwordResetOtpAttempts += 1;
+    const exhausted =
+      employee.passwordResetOtpAttempts >= RESET_OTP_MAX_ATTEMPTS;
+    if (exhausted) clearPasswordReset(employee);
+    await employee.save();
+
+    throw exhausted
+      ? new ApiError(
+          400,
+          "Too many incorrect attempts. Please request a new verification code.",
+        )
+      : rejection;
+  }
+
+  clearPasswordReset(employee);
+  const rawToken = employee.createPasswordResetToken();
+  await employee.save();
+
+  return sendSuccess(res, 200, "Verification code accepted", {
+    resetToken: rawToken,
+    expiresAt: employee.passwordResetExpires,
+  });
+});
+
+/**
+ * POST /api/v1/employee/auth/reset-password
+ *
+ * Step 3 of 3. Takes the token minted by `verify-reset-otp`, never the OTP.
+ */
 export const resetEmployeePassword = asyncHandler(async (req, res) => {
   const { token, newPassword } = req.body;
   assertRequired(req.body, ["token", "newPassword"]);
@@ -292,8 +372,7 @@ export const resetEmployeePassword = asyncHandler(async (req, res) => {
   assertPasswordPolicy(newPassword, organization?.securitySettings?.passwordPolicy);
 
   employee.password = newPassword;
-  employee.passwordResetToken = null;
-  employee.passwordResetExpires = null;
+  clearPasswordReset(employee);
   employee.refreshToken = null;
   employee.loggedIn = false;
   await employee.save();

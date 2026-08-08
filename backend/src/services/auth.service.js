@@ -39,6 +39,33 @@ export const extractToken = (req, bodyField = "refreshToken") =>
     ? req.headers.authorization.split(" ")[1]
     : null) || req.body?.[bodyField] || null;
 
-/** Hashes a raw reset token the same way the models store it. */
+/** Hashes a raw reset token — or a reset OTP — the way the models store it. */
 export const hashResetToken = (rawToken) =>
   crypto.createHash("sha256").update(String(rawToken)).digest("hex");
+
+/**
+ * Constant-time comparison of two sha256 hex digests.
+ *
+ * A plain `===` leaks how many leading characters matched through its exit
+ * timing. That is survivable for a 32-byte token but not for a six-digit OTP,
+ * where the search space is small enough for the leak to matter.
+ */
+export const secretsMatch = (a, b) => {
+  if (typeof a !== "string" || typeof b !== "string" || a.length !== b.length) {
+    return false;
+  }
+  return crypto.timingSafeEqual(Buffer.from(a), Buffer.from(b));
+};
+
+/**
+ * Clears every password-reset artifact on a user document. Called after a
+ * successful reset, and whenever an OTP is burnt or exhausted, so a half
+ * finished flow can never be resumed.
+ */
+export const clearPasswordReset = (user) => {
+  user.passwordResetOtp = null;
+  user.passwordResetOtpExpires = null;
+  user.passwordResetOtpAttempts = 0;
+  user.passwordResetToken = null;
+  user.passwordResetExpires = null;
+};
