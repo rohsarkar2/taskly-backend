@@ -3,7 +3,7 @@ import ApiError from "../../utils/ApiError.js";
 import asyncHandler from "../../utils/asyncHandler.js";
 import { sendSuccess } from "../../utils/ApiResponse.js";
 import { recordActivity } from "../../services/activity.service.js";
-import { toFileRecord } from "../../middlewares/upload.middleware.js";
+import { saveUpload } from "../../services/storage.service.js";
 import { ACTIVITY_ACTION } from "../../config/constant.js";
 
 const loadOrganization = async (organizationId) => {
@@ -71,7 +71,14 @@ export const uploadOrganizationLogo = asyncHandler(async (req, res) => {
   if (!req.file) throw new ApiError(400, "A logo file is required");
 
   const organization = await loadOrganization(req.user.organizationId);
-  const record = toFileRecord(req.file, req.user);
+  // A stable public ID keyed to the org means re-uploading a logo replaces the
+  // old image instead of leaving an unreferenced one behind in Cloudinary.
+  const record = await saveUpload(
+    req.file,
+    req.user,
+    "logo",
+    `org-${organization._id}`,
+  );
   organization.logo = record.url;
   await organization.save();
 

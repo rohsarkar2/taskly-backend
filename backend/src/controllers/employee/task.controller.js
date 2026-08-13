@@ -24,7 +24,7 @@ import {
 } from "../../services/access.service.js";
 import { recordActivity } from "../../services/activity.service.js";
 import { notify, notifyMany } from "../../services/notification.service.js";
-import { toFileRecord } from "../../middlewares/upload.middleware.js";
+import { saveUploads, deleteUpload } from "../../services/storage.service.js";
 import {
   ACTIVITY_ACTION,
   EMPLOYEE_STATUS,
@@ -527,7 +527,7 @@ export const uploadTaskAttachments = asyncHandler(async (req, res) => {
   if (!req.files?.length) throw new ApiError(400, "At least one file is required");
   const { task } = await loadAccessibleTask(req.params.id, req.user);
 
-  const records = req.files.map((f) => toFileRecord(f, req.user));
+  const records = await saveUploads(req.files, req.user, "attachment");
   task.attachments.push(...records);
   task.addTimelineEntry(
     "attachment_added",
@@ -562,8 +562,12 @@ export const deleteTaskAttachment = asyncHandler(async (req, res) => {
     throw new ApiError(403, "You can only delete attachments you uploaded");
   }
 
+  // Captured before deleteOne() detaches the subdocument. Awaited but
+  // non-throwing, so a Cloudinary hiccup cannot block the record removal.
+  const { publicId, mimeType } = attachment;
   attachment.deleteOne();
   await task.save();
+  await deleteUpload({ publicId, mimeType });
 
   return sendSuccess(res, 200, "Attachment deleted successfully");
 });

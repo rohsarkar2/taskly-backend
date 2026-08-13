@@ -1,0 +1,5 @@
+uploads/
+*.md
+!API_DOCUMENTATION.md
+.env
+.env.*

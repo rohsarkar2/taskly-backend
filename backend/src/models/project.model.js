@@ -37,6 +37,9 @@ const documentSchema = new mongoose.Schema(
     fileName: { type: String, required: true },
     originalName: { type: String, required: true },
     url: { type: String, required: true },
+    // Cloudinary handle, needed to delete the remote asset. Null for files
+    // written by the local-disk fallback.
+    publicId: { type: String, default: null },
     mimeType: { type: String },
     size: { type: Number },
     uploadedBy: { type: mongoose.Schema.Types.ObjectId, refPath: "documents.uploadedByModel" },

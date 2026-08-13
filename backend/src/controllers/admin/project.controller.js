@@ -16,7 +16,7 @@ import {
 import { getPagination, buildPaginationMeta, buildSort } from "../../utils/pagination.js";
 import { recordActivity } from "../../services/activity.service.js";
 import { notifyMany } from "../../services/notification.service.js";
-import { toFileRecord } from "../../middlewares/upload.middleware.js";
+import { saveUploads, deleteUpload } from "../../services/storage.service.js";
 import {
   ACTIVITY_ACTION,
   APPROVER_ROLES,
@@ -634,7 +634,7 @@ export const uploadProjectDocumentsHandler = asyncHandler(async (req, res) => {
   if (!req.files?.length) throw new ApiError(400, "At least one file is required");
   const project = await loadProject(req.params.id, req.user.organizationId);
 
-  const records = req.files.map((f) => toFileRecord(f, req.user));
+  const records = await saveUploads(req.files, req.user, "document");
   project.documents.push(...records);
   await project.save();
 
@@ -649,8 +649,12 @@ export const deleteProjectDocument = asyncHandler(async (req, res) => {
   const document = project.documents.id(req.params.documentId);
   if (!document) throw new ApiError(404, "Document not found");
 
+  // Captured before deleteOne() detaches the subdocument. Awaited but
+  // non-throwing, so a Cloudinary hiccup cannot block the record removal.
+  const { publicId, mimeType } = document;
   document.deleteOne();
   await project.save();
+  await deleteUpload({ publicId, mimeType });
 
   return sendSuccess(res, 200, "Document deleted successfully");
 });

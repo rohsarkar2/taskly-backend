@@ -46,8 +46,14 @@ app.use(globalLimiter);
 
 // Serve uploaded files. The directory is created lazily on first upload, so it
 // is ensured here to keep the static handler from erroring on a cold start.
-if (!fs.existsSync(UPLOAD_ROOT)) fs.mkdirSync(UPLOAD_ROOT, { recursive: true });
-app.use("/uploads", express.static(UPLOAD_ROOT, { maxAge: "7d" }));
+// Wrapped because a read-only filesystem (serverless) would otherwise take the
+// whole app down at import time over a non-essential route.
+try {
+  if (!fs.existsSync(UPLOAD_ROOT)) fs.mkdirSync(UPLOAD_ROOT, { recursive: true });
+  app.use("/uploads", express.static(UPLOAD_ROOT, { maxAge: "7d" }));
+} catch (err) {
+  console.warn(`Static /uploads disabled: ${err.message}`);
+}
 
 app.get("/health", (_req, res) =>
   res.status(200).json({
