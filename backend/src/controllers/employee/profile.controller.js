@@ -3,7 +3,7 @@ import { Organization } from "../../models/organization.model.js";
 import ApiError from "../../utils/ApiError.js";
 import asyncHandler from "../../utils/asyncHandler.js";
 import { sendSuccess } from "../../utils/ApiResponse.js";
-import { toFileRecord } from "../../middlewares/upload.middleware.js";
+import { saveUpload } from "../../services/storage.service.js";
 
 /** GET /api/v1/employee/profile */
 export const getProfile = asyncHandler(async (req, res) => {
@@ -45,7 +45,13 @@ export const uploadProfilePicture = asyncHandler(async (req, res) => {
   const employee = await Employee.findById(req.user._id);
   if (!employee) throw new ApiError(404, "Employee not found");
 
-  const record = toFileRecord(req.file, req.user);
+  // Keyed to the employee so each re-upload overwrites their previous avatar.
+  const record = await saveUpload(
+    req.file,
+    req.user,
+    "avatar",
+    `employee-${employee._id}`,
+  );
   employee.avatar = record.url;
   await employee.save();
 
