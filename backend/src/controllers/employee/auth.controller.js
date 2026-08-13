@@ -258,19 +258,20 @@ export const changeEmployeePassword = asyncHandler(async (req, res) => {
 /**
  * POST /api/v1/employee/auth/forgot-password
  *
- * Step 1 of 3. Issues a six-digit OTP. Always answers 200 so the endpoint
- * cannot confirm whether an email is registered; the raw code is echoed back
- * outside production because no mail transport is wired up yet.
+ * Step 1 of 3. Issues a six-digit OTP. An unregistered address is rejected with
+ * a 404 so the client can tell the user to check the address they typed — this
+ * is a deliberate trade of enumeration resistance for a clearer error. The raw
+ * code is echoed back outside production for testing.
  */
 export const forgotEmployeePassword = asyncHandler(async (req, res) => {
   const { email } = req.body;
   assertRequired(req.body, ["email"]);
 
   const employee = await Employee.findOne({ email: assertEmail(email) });
-  const genericMessage =
-    "If an account exists for that email, a verification code has been sent.";
 
-  if (!employee) return sendSuccess(res, 200, genericMessage);
+  if (!employee) {
+    throw new ApiError(404, "No account found with this email address");
+  }
 
   const rawOtp = employee.createPasswordResetOtp();
   // Requesting a new code cancels any token an earlier verification handed out.
@@ -287,7 +288,7 @@ export const forgotEmployeePassword = asyncHandler(async (req, res) => {
     organizationName: employee.organizationName,
   });
 
-  return sendSuccess(res, 200, genericMessage, {
+  return sendSuccess(res, 200, "A verification code has been sent to your email.", {
     ...(process.env.NODE_ENV !== "production"
       ? { otp: rawOtp, expiresAt: employee.passwordResetOtpExpires }
       : {}),

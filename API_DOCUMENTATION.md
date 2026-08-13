@@ -129,6 +129,7 @@ Authorization: Bearer <accessToken>
 | Global (all routes) | 15 min | 1000 |
 | `/auth/login`, `/auth/register` | 15 min | 20 (successful requests not counted) |
 | `/auth/forgot-password`, `/auth/reset-password` | 60 min | 5 |
+| `/auth/verify-reset-otp` | 15 min | 15 (successful attempts not counted) |
 | `/admin/reports/:type` | 10 min | 30 |
 
 ### Pagination & sorting
@@ -377,8 +378,23 @@ Accepts the refresh token either as `Authorization: Bearer <refreshToken>` or in
 
 ---
 
+### Password reset — a three-step OTP flow
+
+`forgot-password` → `verify-reset-otp` → `reset-password`. The six-digit code proves the user owns the mailbox; it is **not** accepted by `reset-password` itself. Verifying the code trades it for a single-use token, and only that token can set a new password.
+
+| Secret | Lifetime | Single-use | Notes |
+|---|---|---|---|
+| OTP (6 digits) | 10 min | yes | 5 wrong guesses destroys it |
+| Reset token (64 hex) | 15 min | yes | issued only by `verify-reset-otp` |
+
+Both are stored as sha256 hashes, so a database leak yields nothing replayable. Requesting a new OTP invalidates any token an earlier verification handed out.
+
+---
+
 ### `POST /auth/forgot-password` 🔓
-Always returns 200 so the endpoint cannot be used to discover registered emails. Outside production the raw token is echoed back for testing.
+Emails the code to the account holder. Always returns 200 so the endpoint cannot be used to discover registered emails, and the response does not wait on SMTP — a slow mail server would otherwise make real addresses answer measurably slower than made-up ones, leaking exactly what the generic response withholds. Delivery failures are logged, never surfaced to the caller.
+
+Delivery goes over SMTP, configured by `SMTP_HOST`/`SMTP_USER`/`SMTP_PASS`. With those unset nothing is sent and the drop is logged. Outside production the code is also echoed in the response body for testing.
 
 **Request body**
 ```json
@@ -389,15 +405,35 @@ Always returns 200 so the endpoint cannot be used to discover registered emails.
 ```json
 {
   "success": true,
-  "message": "If an account exists for that email, a password reset link has been sent.",
-  "data": { "resetToken": "a1b2...(dev only)", "expiresAt": "2026-08-07T09:30:00.000Z" }
+  "message": "If an account exists for that email, a verification code has been sent.",
+  "data": { "otp": "418302 (dev only)", "expiresAt": "2026-08-07T09:10:00.000Z" }
 }
 ```
 
 ---
 
+### `POST /auth/verify-reset-otp` 🔓
+Exchanges a correct code for the reset token. The code is consumed on success, and also once the attempt budget is spent — after 5 wrong guesses the user must request a new one. Every failure answers identically so the endpoint cannot confirm which emails are registered.
+
+**Request body**
+```json
+{ "email": "rohan@acme.com", "otp": "418302" }
+```
+
+**Response 200**
+```json
+{
+  "success": true,
+  "message": "Verification code accepted",
+  "data": { "resetToken": "a1b2c3...", "expiresAt": "2026-08-07T09:15:00.000Z" }
+}
+```
+**Errors** — `400` `"The verification code is invalid or has expired"` (wrong code, expired code, unknown email) · `400` `"Too many incorrect attempts. Please request a new verification code."` · `429` more than 15 attempts from one IP in 15 minutes
+
+---
+
 ### `POST /auth/reset-password` 🔓
-Token is single-use and valid for 30 minutes.
+Takes the token from `verify-reset-otp` — never the OTP. Single-use, valid 15 minutes. All sessions are terminated.
 
 **Request body**
 ```json
@@ -1726,8 +1762,24 @@ Same contract as the admin equivalent. Rotates the refresh token.
 ---
 
 ### `POST /auth/forgot-password` 🔓
+Same three-step OTP flow as the admin version (see [§4](#4-admin--authentication)), with one deliberate difference: an unregistered email is rejected with **404** instead of the admin endpoint's generic 200, so the client can tell the user to check the address they typed. This makes the endpoint able to confirm which emails are registered — the rate limit (5 per 60 min) is the only thing standing against enumeration.
+
+**Response 200**
+```json
+{
+  "success": true,
+  "message": "A verification code has been sent to your email.",
+  "data": { "otp": "418302 (dev only)", "expiresAt": "2026-08-07T09:10:00.000Z" }
+}
+```
+
+**Errors** — `400` missing or malformed email · `404` no account found with this email address
+
+---
+
+### `POST /auth/verify-reset-otp` 🔓
 ### `POST /auth/reset-password` 🔓
-Identical to the admin versions — see [§4](#4-admin--authentication).
+Identical to the admin versions. See [§4](#4-admin--authentication).
 
 ---
 
@@ -2418,7 +2470,8 @@ Legend: 🔓 public · 🔒 requires access token · ✅ additionally requires a
 | POST | `/auth/register` | 🔓 | Create organization + first admin |
 | POST | `/auth/login` | 🔓 | Log in |
 | POST | `/auth/refresh-token` | 🔓 | Rotate tokens |
-| POST | `/auth/forgot-password` | 🔓 | Request reset token |
+| POST | `/auth/forgot-password` | 🔓 | Request reset OTP |
+| POST | `/auth/verify-reset-otp` | 🔓 | Exchange OTP for reset token |
 | POST | `/auth/reset-password` | 🔓 | Consume reset token |
 | GET | `/auth/me` | 🔒 | Current admin |
 | PUT | `/auth/me` | 🔒 | Update admin profile |
@@ -2504,7 +2557,8 @@ Legend: 🔓 public · 🔒 requires access token · ✅ additionally requires a
 | POST | `/auth/register` | 🔓 | Register against an Organization ID |
 | POST | `/auth/login` | 🔓 | Log in |
 | POST | `/auth/refresh-token` | 🔓 | Rotate tokens |
-| POST | `/auth/forgot-password` | 🔓 | Request reset token |
+| POST | `/auth/forgot-password` | 🔓 | Request reset OTP |
+| POST | `/auth/verify-reset-otp` | 🔓 | Exchange OTP for reset token |
 | POST | `/auth/reset-password` | 🔓 | Consume reset token |
 | GET | `/auth/initialize` | 🔒 | App bootstrap |
 | POST | `/auth/logout` | 🔒 | Log out |
