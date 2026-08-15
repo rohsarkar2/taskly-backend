@@ -18,15 +18,18 @@ import {
 } from "../../services/auth.service.js";
 import { recordActivity } from "../../services/activity.service.js";
 import { sendPasswordResetOtp } from "../../services/email.service.js";
-import { ACTIVITY_ACTION, RESET_OTP_MAX_ATTEMPTS } from "../../config/constant.js";
+import {
+  ACTIVITY_ACTION,
+  RESET_OTP_MAX_ATTEMPTS,
+} from "../../config/constant.js";
 
-/**
- * Builds a human-friendly organization id such as `ACME-482913`.
- */
 const generateUniqueOrgId = (organizationName) => {
   const firstWord = organizationName.trim().split(/\s+/)[0];
   const prefix =
-    firstWord.replace(/[^a-zA-Z0-9]/g, "").toUpperCase().slice(0, 10) || "ORG";
+    firstWord
+      .replace(/[^a-zA-Z0-9]/g, "")
+      .toUpperCase()
+      .slice(0, 10) || "ORG";
   const randomDigits = Math.floor(100000 + Math.random() * 900000);
   return `${prefix}-${randomDigits}`;
 };
@@ -243,7 +246,11 @@ export const changeAdminPassword = asyncHandler(async (req, res) => {
   admin.loggedIn = false;
   await admin.save();
 
-  return sendSuccess(res, 200, "Password changed successfully. Please log in again.");
+  return sendSuccess(
+    res,
+    200,
+    "Password changed successfully. Please log in again.",
+  );
 });
 
 /**
@@ -358,7 +365,8 @@ export const resetAdminPassword = asyncHandler(async (req, res) => {
     passwordResetExpires: { $gt: new Date() },
   }).select("+passwordResetToken +passwordResetExpires");
 
-  if (!admin) throw new ApiError(400, "Password reset token is invalid or has expired");
+  if (!admin)
+    throw new ApiError(400, "Password reset token is invalid or has expired");
 
   const organization = await Organization.findById(admin.organizationId).select(
     "securitySettings",

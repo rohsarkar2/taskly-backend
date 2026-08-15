@@ -5,12 +5,14 @@ import fs from "fs";
 import adminRouter from "./routes/admin.route.js";
 import employeeRouter from "./routes/employee.route.js";
 import { globalLimiter } from "./middlewares/rateLimit.middleware.js";
-import { notFoundHandler, errorHandler } from "./middlewares/error.middleware.js";
+import {
+  notFoundHandler,
+  errorHandler,
+} from "./middlewares/error.middleware.js";
 import { UPLOAD_ROOT } from "./middlewares/upload.middleware.js";
 
 const app = express();
 
-// Behind a proxy (Render/Heroku/nginx) so rate limiting sees the real client IP.
 app.set("trust proxy", 1);
 
 /**
@@ -18,18 +20,18 @@ app.set("trust proxy", 1);
  * the local development defaults. Requests without an Origin header — mobile
  * apps, curl, server-to-server — are always allowed.
  */
-const allowedOrigins = (
-  process.env.CORS_ORIGINS ||
-  "http://localhost:3000,http://localhost:3001,http://localhost:8081"
-)
-  .split(",")
+const allowedOrigins = process.env.CORS_ORIGINS.split(",")
   .map((origin) => origin.trim())
   .filter(Boolean);
 
 app.use(
   cors({
     origin: (origin, callback) => {
-      if (!origin || allowedOrigins.includes("*") || allowedOrigins.includes(origin)) {
+      if (
+        !origin ||
+        allowedOrigins.includes("*") ||
+        allowedOrigins.includes(origin)
+      ) {
         return callback(null, true);
       }
       return callback(new Error(`Origin ${origin} is not allowed by CORS`));
@@ -49,7 +51,8 @@ app.use(globalLimiter);
 // Wrapped because a read-only filesystem (serverless) would otherwise take the
 // whole app down at import time over a non-essential route.
 try {
-  if (!fs.existsSync(UPLOAD_ROOT)) fs.mkdirSync(UPLOAD_ROOT, { recursive: true });
+  if (!fs.existsSync(UPLOAD_ROOT))
+    fs.mkdirSync(UPLOAD_ROOT, { recursive: true });
   app.use("/uploads", express.static(UPLOAD_ROOT, { maxAge: "7d" }));
 } catch (err) {
   console.warn(`Static /uploads disabled: ${err.message}`);

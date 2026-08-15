@@ -24,6 +24,7 @@ import {
   NOTIFICATION_TYPE,
   PROJECT_STATUS,
   PROJECT_STATUSES,
+  ROLES,
   TASK_PRIORITIES,
   TASK_STATUS,
 } from "../../config/constant.js";
@@ -109,7 +110,11 @@ export const createProject = asyncHandler(async (req, res) => {
     teamLeads: teamLeadIds,
     tags: Array.isArray(tags) ? tags : [],
     workflow: workflow || {},
-    createdBy: req.user._id,
+    createdBy: {
+      id: req.user._id,
+      name: req.user.name,
+      role: ROLES.ADMIN,
+    },
     createdByModel: "Admin",
   });
   project.syncMembers();

@@ -44,6 +44,7 @@ import {
   deleteTaskAttachment,
   getTaskTimeline,
   getMyPendingApprovals,
+  getMySubmittedForApproval,
   approveTaskAsApprover,
   rejectTaskAsApprover,
   returnTaskAsApprover,
@@ -142,6 +143,7 @@ router.get("/tasks/assigned", listAssignedTasks);
 router.get("/tasks/created", listCreatedTasks);
 router.get("/tasks/team", listTeamTasks);
 router.get("/tasks/approvals/pending", getMyPendingApprovals);
+router.get("/tasks/approvals/submitted", getMySubmittedForApproval);
 
 router.post("/tasks", createTask);
 router.get("/tasks", listTasks);

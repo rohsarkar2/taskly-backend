@@ -13,7 +13,6 @@ import {
 
 /**
  * GET /api/v1/admin/analytics/overview
- * Single call powering the admin dashboard header tiles.
  */
 export const getOverview = asyncHandler(async (req, res) => {
   const organizationId = req.user.organizationId;
@@ -34,7 +33,12 @@ export const getOverview = asyncHandler(async (req, res) => {
 /** GET /api/v1/admin/analytics/organization */
 export const getOrganizationAnalytics = asyncHandler(async (req, res) => {
   const data = await getEmployeeOverview(req.user.organizationId);
-  return sendSuccess(res, 200, "Organization analytics retrieved successfully", data);
+  return sendSuccess(
+    res,
+    200,
+    "Organization analytics retrieved successfully",
+    data,
+  );
 });
 
 /** GET /api/v1/admin/analytics/projects */
@@ -76,7 +80,9 @@ export const getTaskAnalytics = asyncHandler(async (req, res) => {
 /** GET /api/v1/admin/analytics/employees */
 export const getEmployeeAnalytics = asyncHandler(async (req, res) => {
   const limit = Math.min(parseInt(req.query.limit, 10) || 50, 100);
-  const employees = await getEmployeePerformance(req.user.organizationId, { limit });
+  const employees = await getEmployeePerformance(req.user.organizationId, {
+    limit,
+  });
   return sendSuccess(res, 200, "Employee analytics retrieved successfully", {
     employees,
   });
@@ -88,12 +94,17 @@ export const getTeamAnalytics = asyncHandler(async (req, res) => {
     ? assertObjectId(req.query.projectId, "projectId")
     : null;
   const teams = await getTeamPerformance(req.user.organizationId, projectId);
-  return sendSuccess(res, 200, "Team analytics retrieved successfully", { teams });
+  return sendSuccess(res, 200, "Team analytics retrieved successfully", {
+    teams,
+  });
 });
 
 /** GET /api/v1/admin/analytics/trends */
 export const getTrends = asyncHandler(async (req, res) => {
   const days = Math.min(parseInt(req.query.days, 10) || 30, 180);
   const trend = await getTaskTrend(req.user.organizationId, days);
-  return sendSuccess(res, 200, "Task trends retrieved successfully", { days, trend });
+  return sendSuccess(res, 200, "Task trends retrieved successfully", {
+    days,
+    trend,
+  });
 });

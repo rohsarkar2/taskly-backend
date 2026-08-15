@@ -5,20 +5,15 @@ import { sendSuccess } from "../../utils/ApiResponse.js";
 import { assertEnum, escapeRegex } from "../../utils/validators.js";
 import { getPagination, buildPaginationMeta, buildSort } from "../../utils/pagination.js";
 import {
+  canAssignTaskTo,
   getProjectForEmployee,
+  projectRoleFor,
   resolveWorkflow,
 } from "../../services/access.service.js";
 import { PROJECT_STATUSES, TASK_STATUS } from "../../config/constant.js";
 
+// `role` is required for projectRoleFor to see organization-wide leadership.
 const MEMBER_FIELDS = "name email role avatar designation";
-
-/** Labels the employee's role within a specific project. */
-const projectRoleFor = (project, employeeId) => {
-  const id = String(employeeId);
-  if (project.managers.some((m) => String(m._id || m) === id)) return "manager";
-  if (project.teamLeads.some((t) => String(t._id || t) === id)) return "team_lead";
-  return "member";
-};
 
 /**
  * GET /api/v1/employee/projects
@@ -80,7 +75,7 @@ export const listMyProjects = asyncHandler(async (req, res) => {
     };
     return {
       ...project.toObject(),
-      projectRole: projectRoleFor(project, req.user._id),
+      projectRole: projectRoleFor(project, req.user),
       memberCount: project.members.length,
       taskStats: {
         totalTasks: c.totalTasks,
@@ -125,7 +120,7 @@ export const getMyProjectById = asyncHandler(async (req, res) => {
       ...project.toObject(),
       // Members are exposed through the dedicated members endpoint.
       members: undefined,
-      projectRole: projectRoleFor(project, req.user._id),
+      projectRole: projectRoleFor(project, req.user),
     },
     workflow,
     taskStats: {
@@ -150,7 +145,12 @@ export const getProjectMembers = asyncHandler(async (req, res) => {
     role: member.role,
     avatar: member.avatar,
     designation: member.designation,
-    projectRole: projectRoleFor(project, member._id),
+    projectRole: projectRoleFor(project, member),
+    // Lets the client build an assignee picker without reimplementing the
+    // seniority rule. Self-assignment is always allowed.
+    assignable:
+      String(member._id) === String(req.user._id) ||
+      canAssignTaskTo(project, req.user, member),
   }));
 
   return sendSuccess(res, 200, "Project members retrieved successfully", {

@@ -81,6 +81,19 @@ export const TASK_STATUS = {
 
 export const TASK_STATUSES = Object.values(TASK_STATUS);
 
+/**
+ * Which gate a task sitting in `pending_approval` is waiting on. Both stages
+ * share the one status, so this is what tells them apart: "creation" is a
+ * proposal that has not started yet, "completion" is finished work submitted
+ * for sign-off. Null once no review is outstanding.
+ */
+export const APPROVAL_STAGE = {
+  CREATION: "creation",
+  COMPLETION: "completion",
+};
+
+export const APPROVAL_STAGES = Object.values(APPROVAL_STAGE);
+
 export const TASK_PRIORITY = {
   LOW: "low",
   MEDIUM: "medium",
@@ -89,6 +102,15 @@ export const TASK_PRIORITY = {
 };
 
 export const TASK_PRIORITIES = Object.values(TASK_PRIORITY);
+
+// An employee's effective standing on a single project. Derived from the
+// project's leadership arrays and the employee's organization-wide role — see
+// `projectRoleFor` in services/access.service.js.
+export const PROJECT_ROLE = {
+  MANAGER: "manager",
+  TEAM_LEAD: "team_lead",
+  MEMBER: "member",
+};
 
 // Who is allowed to approve a submitted task on a project
 export const APPROVER_ROLE = {
@@ -108,6 +130,7 @@ export const NOTIFICATION_TYPE = {
   ADDED_TO_PROJECT: "added_to_project",
   REMOVED_FROM_PROJECT: "removed_from_project",
   TASK_ASSIGNED: "task_assigned",
+  TASK_CREATION_REQUESTED: "task_creation_requested",
   TASK_SUBMITTED: "task_submitted",
   TASK_APPROVED: "task_approved",
   TASK_REJECTED: "task_rejected",
@@ -138,6 +161,7 @@ export const ACTIVITY_ACTION = {
   PROJECT_MEMBERS_ADDED: "project.members_added",
   PROJECT_MEMBERS_REMOVED: "project.members_removed",
   PROJECT_COMPLETED: "project.completed",
+  TASK_CREATION_REQUESTED: "task.creation_requested",
   TASK_CREATED: "task.created",
   TASK_UPDATED: "task.updated",
   TASK_DELETED: "task.deleted",

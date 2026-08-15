@@ -6,16 +6,14 @@ import {
   escapeRegex,
 } from "../utils/validators.js";
 import {
+  APPROVAL_STAGE,
   TASK_STATUS,
   TASK_STATUSES,
   TASK_PRIORITIES,
 } from "../config/constant.js";
 
 /** Statuses a task can no longer move out of by ordinary work actions. */
-export const TERMINAL_STATUSES = [
-  TASK_STATUS.COMPLETED,
-  TASK_STATUS.CANCELLED,
-];
+export const TERMINAL_STATUSES = [TASK_STATUS.COMPLETED, TASK_STATUS.CANCELLED];
 
 /** Statuses that count as "open work" for workload calculations. */
 export const OPEN_STATUSES = [
@@ -49,15 +47,20 @@ export const buildTaskFilter = (query = {}, base = {}) => {
   } = query;
 
   if (status) {
-    const statuses = String(status).split(",").map((s) => s.trim());
+    const statuses = String(status)
+      .split(",")
+      .map((s) => s.trim());
     statuses.forEach((s) => assertEnum(s, TASK_STATUSES, "status"));
     filter.status = statuses.length > 1 ? { $in: statuses } : statuses[0];
   }
 
   if (priority) {
-    const priorities = String(priority).split(",").map((p) => p.trim());
+    const priorities = String(priority)
+      .split(",")
+      .map((p) => p.trim());
     priorities.forEach((p) => assertEnum(p, TASK_PRIORITIES, "priority"));
-    filter.priority = priorities.length > 1 ? { $in: priorities } : priorities[0];
+    filter.priority =
+      priorities.length > 1 ? { $in: priorities } : priorities[0];
   }
 
   if (projectId) {
@@ -78,7 +81,9 @@ export const buildTaskFilter = (query = {}, base = {}) => {
   }
   if (unassigned === "true") filter.assignee = null;
 
-  if (createdBy) filter.createdBy = assertObjectId(createdBy, "createdBy");
+  if (createdBy) {
+    filter["createdBy.id"] = assertObjectId(createdBy, "createdBy");
+  }
   if (tag) filter.tags = tag;
 
   if (dueBefore || dueAfter) {
@@ -92,6 +97,8 @@ export const buildTaskFilter = (query = {}, base = {}) => {
     filter.status = {
       $nin: [...TERMINAL_STATUSES, TASK_STATUS.REJECTED],
     };
+    // A proposal that has not been approved into existence is not late work.
+    filter.approvalStage = { $ne: APPROVAL_STAGE.CREATION };
   }
 
   if (search) {
@@ -137,7 +144,9 @@ export const assertStatusTransition = (task, nextStatus, actor) => {
   if (task.status === TASK_STATUS.PENDING_APPROVAL && !isAdmin) {
     throw new ApiError(
       400,
-      "This task is under review and cannot be changed until it is approved, rejected, or returned.",
+      task.approvalStage === APPROVAL_STAGE.CREATION
+        ? "This task is awaiting approval before it starts and cannot be changed until an approver accepts or rejects it."
+        : "This task is under review and cannot be changed until it is approved, rejected, or returned.",
     );
   }
 
@@ -161,7 +170,9 @@ export const applyStatusSideEffects = (task, nextStatus) => {
 
 /** Extracts `@mentions` and resolves them against the project's members. */
 export const resolveMentions = async (content, project, EmployeeModel) => {
-  const handles = [...String(content).matchAll(/@([\w.+-]+)/g)].map((m) => m[1]);
+  const handles = [...String(content).matchAll(/@([\w.+-]+)/g)].map(
+    (m) => m[1],
+  );
   if (!handles.length) return [];
 
   const patterns = handles.map((h) => new RegExp(`^${escapeRegex(h)}`, "i"));

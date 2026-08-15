@@ -1,7 +1,5 @@
 import dotenv from "dotenv";
 
-// Loaded before anything else imports config/constant.js, which reads
-// process.env at module-evaluation time.
 dotenv.config({ path: "./.env" });
 
 const { default: connectDB } = await import("./config/database.js");
@@ -26,9 +24,6 @@ const startServer = async () => {
 
     startSchedulers();
 
-    // Reports SMTP state at boot rather than leaving a broken mailer to be
-    // discovered by the first user who forgets their password. Not awaited —
-    // a slow or unreachable SMTP host must not hold up serving requests.
     verifyMailTransport();
 
     const shutdown = (signal) => {

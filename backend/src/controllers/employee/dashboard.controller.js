@@ -4,7 +4,7 @@ import { Notification } from "../../models/notification.model.js";
 import asyncHandler from "../../utils/asyncHandler.js";
 import { sendSuccess } from "../../utils/ApiResponse.js";
 import { getEmployeeProjectIds } from "../../services/access.service.js";
-import { TASK_STATUS } from "../../config/constant.js";
+import { APPROVAL_STAGE, TASK_STATUS } from "../../config/constant.js";
 
 const OPEN_STATUSES = [
   TASK_STATUS.PENDING,
@@ -33,32 +33,59 @@ export const getDashboard = asyncHandler(async (req, res) => {
   const now = new Date();
 
   const mine = { assignee: employeeId, isDeleted: false, organizationId };
+  // Tasks proposed but not yet approved are not work the employee holds, so
+  // they are kept out of every "my tasks" figure and counted on their own.
+  const notAProposal = { $ne: APPROVAL_STAGE.CREATION };
+  const myActive = { ...mine, approvalStage: notAProposal };
 
   const [
     statusCounts,
     overdueCount,
     todaysTasks,
     pendingApprovalCount,
+    awaitingCreationApprovalCount,
     awaitingMyApprovalCount,
     projectCount,
     unreadNotifications,
     recentActivity,
   ] = await Promise.all([
     Task.aggregate([
-      { $match: { assignee: employeeId, isDeleted: false } },
+      {
+        $match: {
+          assignee: employeeId,
+          isDeleted: false,
+          approvalStage: notAProposal,
+        },
+      },
       { $group: { _id: "$status", count: { $sum: 1 } } },
     ]),
     Task.countDocuments({
-      ...mine,
+      ...myActive,
       dueDate: { $lt: now },
-      status: { $nin: [TASK_STATUS.COMPLETED, TASK_STATUS.CANCELLED, TASK_STATUS.REJECTED] },
+      status: {
+        $nin: [
+          TASK_STATUS.COMPLETED,
+          TASK_STATUS.CANCELLED,
+          TASK_STATUS.REJECTED,
+        ],
+      },
     }),
-    Task.find({ ...mine, dueDate: { $gte: start, $lt: end } })
+    Task.find({ ...myActive, dueDate: { $gte: start, $lt: end } })
       .populate("projectId", "name code")
       .select("title status priority dueDate projectId")
       .sort({ priority: -1, dueDate: 1 })
       .limit(20),
-    Task.countDocuments({ ...mine, status: TASK_STATUS.PENDING_APPROVAL }),
+    Task.countDocuments({
+      ...mine,
+      status: TASK_STATUS.PENDING_APPROVAL,
+      approvalStage: APPROVAL_STAGE.COMPLETION,
+    }),
+    Task.countDocuments({
+      ...mine,
+      status: TASK_STATUS.PENDING_APPROVAL,
+      approvalStage: APPROVAL_STAGE.CREATION,
+    }),
+    // Both stages queue up for the approver.
     Task.countDocuments({
       organizationId,
       isDeleted: false,
@@ -102,6 +129,7 @@ export const getDashboard = asyncHandler(async (req, res) => {
       rejectedTasks: byStatus[TASK_STATUS.REJECTED] || 0,
       overdueTasks: overdueCount,
       pendingApprovals: pendingApprovalCount,
+      awaitingCreationApproval: awaitingCreationApprovalCount,
       awaitingMyApproval: awaitingMyApprovalCount,
       openTasks: OPEN_STATUSES.reduce((sum, s) => sum + (byStatus[s] || 0), 0),
       projects: projectCount,
@@ -127,6 +155,7 @@ export const getUpcomingTasks = asyncHandler(async (req, res) => {
     isDeleted: false,
     dueDate: { $gte: new Date(), $lte: until },
     status: { $nin: [TASK_STATUS.COMPLETED, TASK_STATUS.CANCELLED] },
+    approvalStage: { $ne: APPROVAL_STAGE.CREATION },
   })
     .populate("projectId", "name code")
     .select("title status priority dueDate projectId")
@@ -152,6 +181,7 @@ export const getMyWorkload = asyncHandler(async (req, res) => {
         assignee: req.user._id,
         isDeleted: false,
         projectId: { $in: projectIds },
+        approvalStage: { $ne: APPROVAL_STAGE.CREATION },
       },
     },
     {

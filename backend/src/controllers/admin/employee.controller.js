@@ -13,6 +13,7 @@ import {
 import { getPagination, buildPaginationMeta, buildSort } from "../../utils/pagination.js";
 import { recordActivity } from "../../services/activity.service.js";
 import { notify } from "../../services/notification.service.js";
+import { projectRoleFor } from "../../services/access.service.js";
 import {
   ACTIVITY_ACTION,
   EMPLOYEE_ROLES,
@@ -490,14 +491,9 @@ export const getEmployeeProjects = asyncHandler(async (req, res) => {
     members: employee._id,
   }).select("name code status priority startDate endDate managers teamLeads");
 
-  const employeeId = String(employee._id);
   const withRole = projects.map((p) => ({
     ...p.toObject(),
-    projectRole: p.managers.some((m) => String(m) === employeeId)
-      ? "manager"
-      : p.teamLeads.some((t) => String(t) === employeeId)
-        ? "team_lead"
-        : "member",
+    projectRole: projectRoleFor(p, employee),
   }));
 
   return sendSuccess(res, 200, "Employee projects retrieved successfully", {

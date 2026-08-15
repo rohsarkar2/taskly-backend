@@ -9,7 +9,11 @@ import {
   assertEnum,
   assertDate,
 } from "../../utils/validators.js";
-import { getPagination, buildPaginationMeta, buildSort } from "../../utils/pagination.js";
+import {
+  getPagination,
+  buildPaginationMeta,
+  buildSort,
+} from "../../utils/pagination.js";
 import {
   buildTaskFilter,
   assertStatusTransition,
@@ -18,6 +22,9 @@ import {
 import {
   getProjectForEmployee,
   getEmployeeProjectIds,
+  isProjectLead,
+  projectRoleFor,
+  canAssignTaskTo,
   resolveWorkflow,
   resolveApprovers,
   canManageTask,
@@ -27,6 +34,8 @@ import { notify, notifyMany } from "../../services/notification.service.js";
 import { saveUploads, deleteUpload } from "../../services/storage.service.js";
 import {
   ACTIVITY_ACTION,
+  APPROVAL_STAGE,
+  APPROVAL_STAGES,
   EMPLOYEE_STATUS,
   NOTIFICATION_TYPE,
   TASK_PRIORITIES,
@@ -72,30 +81,65 @@ export const createTask = asyncHandler(async (req, res) => {
   const project = await getProjectForEmployee(projectId, req.user);
   const workflow = await resolveWorkflow(project, req.user.organizationId);
 
-  const isLead = ["manager", "team_lead"].includes(
-    projectLeadershipRole(project, req.user._id),
-  );
+  const isLead = isProjectLead(project, req.user);
   if (!workflow.allowMemberTaskCreation && !isLead) {
-    throw new ApiError(403, "Task creation is disabled for members on this project");
+    throw new ApiError(
+      403,
+      "Task creation is disabled for members on this project",
+    );
   }
 
-  // Ordinary members may only file tasks for themselves; leads may assign.
+  // Ordinary members may only file tasks for themselves; leads may assign, but
+  // only downhill — see `canAssignTaskTo`.
   let assigneeId = req.user._id;
   if (assignee !== undefined && assignee !== null && assignee !== "") {
     assertObjectId(assignee, "assignee");
-    if (String(assignee) !== String(req.user._id) && !isLead) {
-      throw new ApiError(403, "Only managers and team leads can assign tasks to others");
+    const isSelf = String(assignee) === String(req.user._id);
+    if (!isSelf && !isLead) {
+      throw new ApiError(
+        403,
+        "Only managers and team leads can assign tasks to others",
+      );
     }
+    // `role` is required: the seniority check below ranks the target by it.
     const target = await Employee.findOne({
       _id: assignee,
       organizationId: req.user.organizationId,
       status: EMPLOYEE_STATUS.ACTIVE,
-    }).select("name");
+    }).select("name role");
     if (!target || !project.hasMember(target._id)) {
-      throw new ApiError(400, "Assignee is not an active member of this project");
+      throw new ApiError(
+        400,
+        "Assignee is not an active member of this project",
+      );
+    }
+    if (!isSelf && !canAssignTaskTo(project, req.user, target)) {
+      const targetRole = projectRoleFor(project, target).replace("_", " ");
+      throw new ApiError(
+        403,
+        `You cannot assign tasks to a ${targetRole} on this project — a ${projectRoleFor(project, req.user).replace("_", " ")} can only assign to people below them.`,
+      );
     }
     assigneeId = target._id;
   }
+
+  const isSelfAssigned = String(assigneeId) === String(req.user._id);
+
+  // A task someone files for themselves on an approval-gated project is only a
+  // proposal until an approver signs off. Two escapes: a creator who is
+  // themselves an approver would just be approving their own work, and a
+  // project with nobody to ask has no approval to wait for. Work a lead hands
+  // to someone else is not covered — assigning it is already an act of
+  // authority.
+  const creationApprovers = [];
+  if (workflow.requireTaskApproval && isSelfAssigned) {
+    const approvers = await resolveApprovers(project, workflow);
+    const creatorApproves = approvers.some(
+      (a) => String(a) === String(req.user._id),
+    );
+    if (!creatorApproves) creationApprovers.push(...approvers);
+  }
+  const needsCreationApproval = creationApprovers.length > 0;
 
   const task = new Task({
     title,
@@ -103,9 +147,12 @@ export const createTask = asyncHandler(async (req, res) => {
     organizationId: req.user.organizationId,
     projectId: project._id,
     assignee: assigneeId,
+    status: needsCreationApproval
+      ? TASK_STATUS.PENDING_APPROVAL
+      : TASK_STATUS.PENDING,
+    approvalStage: needsCreationApproval ? APPROVAL_STAGE.CREATION : null,
     // A self-created task is implicitly accepted.
-    assignmentAcceptedAt:
-      String(assigneeId) === String(req.user._id) ? new Date() : null,
+    assignmentAcceptedAt: isSelfAssigned ? new Date() : null,
     priority: priority
       ? assertEnum(priority, TASK_PRIORITIES, "priority")
       : workflow.defaultPriority,
@@ -113,14 +160,38 @@ export const createTask = asyncHandler(async (req, res) => {
     estimatedHours: estimatedHours ?? null,
     tags: Array.isArray(tags) ? tags : [],
     requiresApproval: workflow.requireTaskApproval,
-    createdBy: req.user._id,
+    approvers: creationApprovers,
+    submittedAt: needsCreationApproval ? new Date() : null,
+    createdBy: {
+      id: req.user._id,
+      name: req.user.name,
+      role: req.user.role,
+    },
     createdByModel: "Employee",
   });
 
-  task.addTimelineEntry("created", `Task created by ${req.user.name}`, req.user);
+  task.addTimelineEntry(
+    needsCreationApproval ? "creation_requested" : "created",
+    needsCreationApproval
+      ? `${req.user.name} proposed this task and sent it for approval`
+      : `Task created by ${req.user.name}`,
+    req.user,
+  );
   await task.save();
 
-  if (String(assigneeId) !== String(req.user._id)) {
+  if (needsCreationApproval) {
+    await notifyMany({
+      organizationId: task.organizationId,
+      recipientIds: creationApprovers,
+      exclude: [req.user._id],
+      recipientModel: "Employee",
+      type: NOTIFICATION_TYPE.TASK_CREATION_REQUESTED,
+      title: "Task awaiting your approval",
+      message: `${req.user.name} proposed the task "${task.title}" and needs your approval before it can start.`,
+      entityType: "task",
+      entityId: task._id,
+    });
+  } else if (!isSelfAssigned) {
     await notify({
       organizationId: task.organizationId,
       recipientId: assigneeId,
@@ -133,13 +204,20 @@ export const createTask = asyncHandler(async (req, res) => {
     });
   }
 
+  // The task only counts as created once it actually exists as work; until
+  // then the activity log records the request.
   await recordActivity({
     organizationId: task.organizationId,
-    action: ACTIVITY_ACTION.TASK_CREATED,
-    description: `Task "${task.title}" was created`,
+    action: needsCreationApproval
+      ? ACTIVITY_ACTION.TASK_CREATION_REQUESTED
+      : ACTIVITY_ACTION.TASK_CREATED,
+    description: needsCreationApproval
+      ? `Task "${task.title}" was proposed and is awaiting approval`
+      : `Task "${task.title}" was created`,
     actor: req.user,
     entityType: "task",
     entityId: task._id,
+    meta: needsCreationApproval ? { approvers: creationApprovers } : undefined,
     req,
   });
 
@@ -148,16 +226,15 @@ export const createTask = asyncHandler(async (req, res) => {
     { path: "projectId", select: "name code" },
   ]);
 
-  return sendSuccess(res, 201, "Task created successfully", { task });
+  return sendSuccess(
+    res,
+    201,
+    needsCreationApproval
+      ? "Task submitted for approval before it starts"
+      : "Task created successfully",
+    { task, requiresCreationApproval: needsCreationApproval },
+  );
 });
-
-/** Returns "manager" | "team_lead" | "member" for the employee on a project. */
-const projectLeadershipRole = (project, employeeId) => {
-  const id = String(employeeId);
-  if (project.managers.some((m) => String(m._id || m) === id)) return "manager";
-  if (project.teamLeads.some((t) => String(t._id || t) === id)) return "team_lead";
-  return "member";
-};
 
 /**
  * GET /api/v1/employee/tasks
@@ -175,13 +252,35 @@ export const listTasks = asyncHandler(async (req, res) => {
 
   const scope = req.query.scope;
   if (scope === "assigned") base.assignee = req.user._id;
-  else if (scope === "created") base.createdBy = req.user._id;
+  else if (scope === "created") base["createdBy.id"] = req.user._id;
   else if (scope === "team") {
     // Everything on their projects except their own assignments.
     base.assignee = { $ne: req.user._id };
   }
 
   const filter = buildTaskFilter(req.query, base);
+  // Someone else's proposal is not work yet, so it stays off the board. Your
+  // own always shows: having a task vanish right after you filed it reads as
+  // the save having failed. Approvers additionally see everyone's through the
+  // pending-approvals endpoint.
+  if (req.query.approvalStage) {
+    filter.approvalStage = assertEnum(
+      req.query.approvalStage,
+      APPROVAL_STAGES,
+      "approvalStage",
+    );
+  } else {
+    // $and, so this composes with the $or that `search` may already have set.
+    filter.$and = [
+      ...(filter.$and || []),
+      {
+        $or: [
+          { approvalStage: { $ne: APPROVAL_STAGE.CREATION } },
+          { "createdBy.id": req.user._id },
+        ],
+      },
+    ];
+  }
   const sort = buildSort(req.query, [
     "createdAt",
     "dueDate",
@@ -243,7 +342,8 @@ export const getTaskById = asyncHandler(async (req, res) => {
     permissions: {
       canEdit: canManageTask(task, req.user, project),
       canDelete: canManageTask(task, req.user, project),
-      canUpdateStatus: String(task.assignee?._id || task.assignee) === String(req.user._id),
+      canUpdateStatus:
+        String(task.assignee?._id || task.assignee) === String(req.user._id),
     },
   });
 });
@@ -259,8 +359,15 @@ export const updateTask = asyncHandler(async (req, res) => {
     throw new ApiError(400, "This task is under review and cannot be edited");
   }
 
-  const { title, description, priority, dueDate, estimatedHours, actualHours, tags } =
-    req.body;
+  const {
+    title,
+    description,
+    priority,
+    dueDate,
+    estimatedHours,
+    actualHours,
+    tags,
+  } = req.body;
 
   const changes = [];
   if (title !== undefined) {
@@ -315,9 +422,7 @@ export const deleteTask = asyncHandler(async (req, res) => {
   const { task, project } = await loadAccessibleTask(req.params.id, req.user);
   const workflow = await resolveWorkflow(project, req.user.organizationId);
 
-  const isLead = ["manager", "team_lead"].includes(
-    projectLeadershipRole(project, req.user._id),
-  );
+  const isLead = isProjectLead(project, req.user);
   if (!isLead && !workflow.allowMemberTaskDeletion) {
     throw new ApiError(403, "Task deletion is not permitted on this project");
   }
@@ -351,9 +456,7 @@ export const updateTaskStatus = asyncHandler(async (req, res) => {
 
   const { task, project } = await loadAccessibleTask(req.params.id, req.user);
   const isAssignee = String(task.assignee) === String(req.user._id);
-  const isLead = ["manager", "team_lead"].includes(
-    projectLeadershipRole(project, req.user._id),
-  );
+  const isLead = isProjectLead(project, req.user);
 
   if (!isAssignee && !isLead) {
     throw new ApiError(403, "Only the assignee can update this task's status");
@@ -416,13 +519,25 @@ export const startTask = asyncHandler(async (req, res) => {
   if (task.status === TASK_STATUS.IN_PROGRESS) {
     throw new ApiError(400, "Task is already in progress");
   }
-  if ([TASK_STATUS.COMPLETED, TASK_STATUS.PENDING_APPROVAL].includes(task.status)) {
+  if (task.approvalStage === APPROVAL_STAGE.CREATION) {
+    throw new ApiError(
+      400,
+      "This task is still awaiting approval and cannot be started yet",
+    );
+  }
+  if (
+    [TASK_STATUS.COMPLETED, TASK_STATUS.PENDING_APPROVAL].includes(task.status)
+  ) {
     throw new ApiError(400, `A ${task.status} task cannot be started`);
   }
 
   applyStatusSideEffects(task, TASK_STATUS.IN_PROGRESS);
   if (!task.assignmentAcceptedAt) task.assignmentAcceptedAt = new Date();
-  task.addTimelineEntry("started", `${req.user.name} started the task`, req.user);
+  task.addTimelineEntry(
+    "started",
+    `${req.user.name} started the task`,
+    req.user,
+  );
   await task.save();
 
   return sendSuccess(res, 200, "Task started successfully", { task });
@@ -444,6 +559,12 @@ export const completeTask = asyncHandler(async (req, res) => {
   }
   if (task.status === TASK_STATUS.COMPLETED) {
     throw new ApiError(400, "Task is already completed");
+  }
+  if (task.approvalStage === APPROVAL_STAGE.CREATION) {
+    throw new ApiError(
+      400,
+      "This task is still awaiting approval and has not started yet",
+    );
   }
   if (task.status === TASK_STATUS.PENDING_APPROVAL) {
     throw new ApiError(400, "Task has already been submitted for approval");
@@ -479,6 +600,7 @@ export const completeTask = asyncHandler(async (req, res) => {
 
   applyStatusSideEffects(task, TASK_STATUS.PENDING_APPROVAL);
   task.requiresApproval = true;
+  task.approvalStage = APPROVAL_STAGE.COMPLETION;
   task.submittedAt = new Date();
   task.approvers = approvers;
   task.reviewedBy = null;
@@ -514,17 +636,16 @@ export const completeTask = asyncHandler(async (req, res) => {
     req,
   });
 
-  return sendSuccess(
-    res,
-    200,
-    "Task submitted for approval",
-    { task, approverCount: approvers.length },
-  );
+  return sendSuccess(res, 200, "Task submitted for approval", {
+    task,
+    approverCount: approvers.length,
+  });
 });
 
 /** POST /api/v1/employee/tasks/:id/attachments (multipart: `files`) */
 export const uploadTaskAttachments = asyncHandler(async (req, res) => {
-  if (!req.files?.length) throw new ApiError(400, "At least one file is required");
+  if (!req.files?.length)
+    throw new ApiError(400, "At least one file is required");
   const { task } = await loadAccessibleTask(req.params.id, req.user);
 
   const records = await saveUploads(req.files, req.user, "attachment");
@@ -578,7 +699,9 @@ export const getTaskTimeline = asyncHandler(async (req, res) => {
   const timeline = [...task.timeline].sort(
     (a, b) => new Date(b.createdAt) - new Date(a.createdAt),
   );
-  return sendSuccess(res, 200, "Task timeline retrieved successfully", { timeline });
+  return sendSuccess(res, 200, "Task timeline retrieved successfully", {
+    timeline,
+  });
 });
 
 /* -------------------------------------------------------------------------- */
@@ -588,6 +711,8 @@ export const getTaskTimeline = asyncHandler(async (req, res) => {
 /** GET /api/v1/employee/tasks/approvals/pending */
 export const getMyPendingApprovals = asyncHandler(async (req, res) => {
   const { page, limit, skip } = getPagination(req.query);
+  // Both queues land here: tasks proposed but not yet started, and finished
+  // work submitted for sign-off. `approvalStage` on each task says which.
   const filter = {
     organizationId: req.user.organizationId,
     status: TASK_STATUS.PENDING_APPROVAL,
@@ -615,6 +740,103 @@ export const getMyPendingApprovals = asyncHandler(async (req, res) => {
   );
 });
 
+/** Outcomes for a task submitted once the work is finished. */
+const COMPLETION_REVIEW = {
+  approve: {
+    status: TASK_STATUS.COMPLETED,
+    action: ACTIVITY_ACTION.TASK_APPROVED,
+    notificationType: NOTIFICATION_TYPE.TASK_APPROVED,
+    title: "Task approved",
+    verb: "approved",
+  },
+  reject: {
+    status: TASK_STATUS.REJECTED,
+    action: ACTIVITY_ACTION.TASK_REJECTED,
+    notificationType: NOTIFICATION_TYPE.TASK_REJECTED,
+    title: "Task rejected",
+    verb: "rejected",
+  },
+  return: {
+    status: TASK_STATUS.RETURNED,
+    action: ACTIVITY_ACTION.TASK_RETURNED,
+    notificationType: NOTIFICATION_TYPE.TASK_RETURNED,
+    title: "Task returned for modification",
+    verb: "returned for modification",
+  },
+};
+
+/**
+ * Outcomes for a task still awaiting approval to exist. Approving starts the
+ * ordinary lifecycle rather than finishing it; there is no "return" here,
+ * because a proposal has no work to send back.
+ */
+const CREATION_REVIEW = {
+  approve: {
+    status: TASK_STATUS.PENDING,
+    action: ACTIVITY_ACTION.TASK_CREATED,
+    notificationType: NOTIFICATION_TYPE.TASK_APPROVED,
+    title: "Task approved",
+    verb: "approved",
+    suffix: " It is now active and assigned to you.",
+  },
+  reject: {
+    status: TASK_STATUS.REJECTED,
+    action: ACTIVITY_ACTION.TASK_REJECTED,
+    notificationType: NOTIFICATION_TYPE.TASK_REJECTED,
+    title: "Task rejected",
+    verb: "rejected",
+  },
+};
+
+/**
+ * GET /api/v1/employee/tasks/approvals/submitted
+ *
+ * The mirror of the pending-approvals queue: instead of what the caller must
+ * review, this is what the caller is waiting on someone else to review. Covers
+ * both gates — tasks proposed but not yet approved to start, and finished work
+ * submitted for sign-off — with `approvalStage` on each saying which.
+ * `?approvalStage=creation` narrows it to proposals alone.
+ */
+export const getMySubmittedForApproval = asyncHandler(async (req, res) => {
+  const { page, limit, skip } = getPagination(req.query);
+
+  const filter = {
+    organizationId: req.user.organizationId,
+    status: TASK_STATUS.PENDING_APPROVAL,
+    "createdBy.id": req.user._id,
+    createdByModel: "Employee",
+    isDeleted: false,
+  };
+  if (req.query.approvalStage) {
+    filter.approvalStage = assertEnum(
+      req.query.approvalStage,
+      APPROVAL_STAGES,
+      "approvalStage",
+    );
+  }
+
+  const [tasks, total] = await Promise.all([
+    Task.find(filter)
+      .populate("assignee", ASSIGNEE_FIELDS)
+      .populate("projectId", "name code")
+      // Who they are waiting on.
+      .populate("approvers", ASSIGNEE_FIELDS)
+      .select("-timeline")
+      .sort({ submittedAt: -1 })
+      .skip(skip)
+      .limit(limit),
+    Task.countDocuments(filter),
+  ]);
+
+  return sendSuccess(
+    res,
+    200,
+    "Your tasks awaiting approval retrieved successfully",
+    { tasks },
+    { pagination: buildPaginationMeta(total, page, limit) },
+  );
+});
+
 /** Shared review handler for managers and team leads acting as approvers. */
 const reviewAsApprover = (outcome) =>
   asyncHandler(async (req, res) => {
@@ -624,6 +846,9 @@ const reviewAsApprover = (outcome) =>
     if (task.status !== TASK_STATUS.PENDING_APPROVAL) {
       throw new ApiError(400, "This task is not pending approval");
     }
+    // Both gates share the status, so the stage is what says which review this
+    // is. Anything not explicitly a proposal is a completion review.
+    const isCreationReview = task.approvalStage === APPROVAL_STAGE.CREATION;
     const isApprover = task.approvers.some(
       (a) => String(a._id || a) === String(req.user._id),
     );
@@ -631,41 +856,38 @@ const reviewAsApprover = (outcome) =>
       throw new ApiError(403, "You are not an approver for this task");
     }
     if (outcome !== "approve" && !comments) {
-      throw new ApiError(400, `Review comments are required when you ${outcome} a task`);
+      throw new ApiError(
+        400,
+        `Review comments are required when you ${outcome} a task`,
+      );
     }
 
-    const config = {
-      approve: {
-        status: TASK_STATUS.COMPLETED,
-        action: ACTIVITY_ACTION.TASK_APPROVED,
-        notificationType: NOTIFICATION_TYPE.TASK_APPROVED,
-        title: "Task approved",
-        verb: "approved",
-      },
-      reject: {
-        status: TASK_STATUS.REJECTED,
-        action: ACTIVITY_ACTION.TASK_REJECTED,
-        notificationType: NOTIFICATION_TYPE.TASK_REJECTED,
-        title: "Task rejected",
-        verb: "rejected",
-      },
-      return: {
-        status: TASK_STATUS.RETURNED,
-        action: ACTIVITY_ACTION.TASK_RETURNED,
-        notificationType: NOTIFICATION_TYPE.TASK_RETURNED,
-        title: "Task returned for modification",
-        verb: "returned for modification",
-      },
-    }[outcome];
+    const noun = isCreationReview ? "proposed task" : "task";
+    const config = (isCreationReview ? CREATION_REVIEW : COMPLETION_REVIEW)[
+      outcome
+    ];
+    if (!config) {
+      throw new ApiError(
+        400,
+        "A task awaiting approval to start can only be approved or rejected",
+      );
+    }
 
     applyStatusSideEffects(task, config.status);
     task.reviewedBy = req.user._id;
     task.reviewedByModel = "Employee";
     task.reviewedAt = new Date();
     task.reviewComments = comments || null;
+    // The review is settled either way, so no gate is outstanding.
+    task.approvalStage = null;
+    if (isCreationReview) {
+      // Clear the creation submission so the completion flow can submit its
+      // own review later with a fresh timestamp.
+      task.submittedAt = null;
+    }
     task.addTimelineEntry(
-      `review_${outcome}`,
-      `Task ${config.verb} by ${req.user.name}${comments ? `: ${comments}` : ""}`,
+      isCreationReview ? `creation_${outcome}` : `review_${outcome}`,
+      `${isCreationReview ? "Proposed task" : "Task"} ${config.verb} by ${req.user.name}${comments ? `: ${comments}` : ""}`,
       req.user,
     );
     await task.save();
@@ -676,7 +898,7 @@ const reviewAsApprover = (outcome) =>
       recipientModel: "Employee",
       type: config.notificationType,
       title: config.title,
-      message: `Your task "${task.title}" was ${config.verb}.${comments ? ` Review comments: ${comments}` : ""}`,
+      message: `Your ${noun} "${task.title}" was ${config.verb}.${config.suffix || ""}${comments ? ` Review comments: ${comments}` : ""}`,
       entityType: "task",
       entityId: task._id,
     });
@@ -684,7 +906,10 @@ const reviewAsApprover = (outcome) =>
     await recordActivity({
       organizationId: task.organizationId,
       action: config.action,
-      description: `Task "${task.title}" was ${config.verb}`,
+      description:
+        isCreationReview && outcome === "approve"
+          ? `Task "${task.title}" was approved and created`
+          : `${isCreationReview ? "Proposed task" : "Task"} "${task.title}" was ${config.verb}`,
       actor: req.user,
       entityType: "task",
       entityId: task._id,

@@ -1,4 +1,5 @@
 import mongoose from "mongoose";
+import { creatorSchema } from "./task.model.js";
 import {
   APPROVER_ROLE,
   PROJECT_STATUS,
@@ -88,10 +89,7 @@ const projectSchema = new mongoose.Schema(
     documents: [documentSchema],
     tags: [{ type: String, trim: true }],
 
-    createdBy: {
-      type: mongoose.Schema.Types.ObjectId,
-      refPath: "createdByModel",
-    },
+    createdBy: { type: creatorSchema, default: null },
     createdByModel: { type: String, enum: ["Admin", "Employee"], default: "Admin" },
   },
   { timestamps: true },

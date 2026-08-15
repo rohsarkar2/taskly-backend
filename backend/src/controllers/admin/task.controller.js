@@ -23,6 +23,7 @@ import {
   ACTIVITY_ACTION,
   EMPLOYEE_STATUS,
   NOTIFICATION_TYPE,
+  ROLES,
   TASK_PRIORITIES,
   TASK_STATUS,
 } from "../../config/constant.js";
@@ -100,7 +101,11 @@ export const createTask = asyncHandler(async (req, res) => {
     estimatedHours: estimatedHours ?? null,
     tags: Array.isArray(tags) ? tags : [],
     requiresApproval: workflow.requireTaskApproval,
-    createdBy: req.user._id,
+    createdBy: {
+      id: req.user._id,
+      name: req.user.name,
+      role: ROLES.ADMIN,
+    },
     createdByModel: "Admin",
   });
 

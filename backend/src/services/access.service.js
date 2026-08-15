@@ -2,7 +2,70 @@ import ApiError from "../utils/ApiError.js";
 import { Project } from "../models/project.model.js";
 import { Employee } from "../models/employee.model.js";
 import { Organization } from "../models/organization.model.js";
-import { APPROVER_ROLE, EMPLOYEE_STATUS, ROLES } from "../config/constant.js";
+import {
+  APPROVER_ROLE,
+  EMPLOYEE_STATUS,
+  PROJECT_ROLE,
+  ROLES,
+  ROLE_HIERARCHY,
+} from "../config/constant.js";
+
+/** Membership test that tolerates both raw ids and populated documents. */
+const listHas = (list, id) =>
+  (list || []).some((entry) => String(entry?._id || entry) === id);
+
+/**
+ * Labels an employee's effective role on a single project.
+ *
+ * Leadership comes from two places. A slot in the project's `managers` /
+ * `teamLeads` arrays is an explicit, project-scoped appointment and always
+ * wins. Failing that, the employee's organization-wide role carries: once an
+ * admin promotes someone to team lead or manager they lead every project they
+ * belong to, without the admin having to re-appoint them project by project.
+ *
+ * `employee` must be the employee document (or at least `{ _id, role }`) —
+ * passing a bare id silently loses the organization-role half of the rule.
+ */
+export const projectRoleFor = (project, employee) => {
+  const id = String(employee?._id || employee);
+
+  if (listHas(project.managers, id)) return PROJECT_ROLE.MANAGER;
+  if (listHas(project.teamLeads, id)) return PROJECT_ROLE.TEAM_LEAD;
+
+  if (employee?.role === ROLES.MANAGER) return PROJECT_ROLE.MANAGER;
+  if (employee?.role === ROLES.TEAM_LEAD) return PROJECT_ROLE.TEAM_LEAD;
+
+  return PROJECT_ROLE.MEMBER;
+};
+
+/** True when the employee leads the project as a manager or a team lead. */
+export const isProjectLead = (project, employee) =>
+  projectRoleFor(project, employee) !== PROJECT_ROLE.MEMBER;
+
+/**
+ * Seniority of a project role as an index into `ROLE_HIERARCHY` — lower is more
+ * senior. `PROJECT_ROLE.MEMBER` is the project-scoped spelling of
+ * `ROLES.TEAM_MEMBER`, so it maps onto the same rung.
+ */
+export const projectRoleRank = (projectRole) =>
+  ROLE_HIERARCHY.indexOf(
+    projectRole === PROJECT_ROLE.MEMBER ? ROLES.TEAM_MEMBER : projectRole,
+  );
+
+/**
+ * True when `actor` may hand a task to `target` on this project.
+ *
+ * Assignment runs strictly downhill: a manager can assign to team leads and
+ * members, a team lead only to members, and nobody to a peer or a superior.
+ * Self-assignment is not covered here — anyone may file a task for themselves,
+ * so callers short-circuit that case before asking.
+ *
+ * Both `actor` and `target` must be employee documents; the ranking reads
+ * `projectRoleFor`, which needs each one's organization role.
+ */
+export const canAssignTaskTo = (project, actor, target) =>
+  projectRoleRank(projectRoleFor(project, target)) >
+  projectRoleRank(projectRoleFor(project, actor));
 
 /**
  * Loads a project and enforces organization isolation.
@@ -101,13 +164,25 @@ export const resolveApprovers = async (project, workflow) => {
 
   if (workflow.approverRole === APPROVER_ROLE.ADMIN) return [];
 
-  const roleField =
-    workflow.approverRole === APPROVER_ROLE.TEAM_LEAD ? "teamLeads" : "managers";
+  const isTeamLead = workflow.approverRole === APPROVER_ROLE.TEAM_LEAD;
+  const roleField = isTeamLead ? "teamLeads" : "managers";
   const candidates = project[roleField] || [];
   if (candidates.length) return candidates.map((c) => c._id || c);
 
-  // Nobody holds the configured role on this project — fall back to any active
-  // manager in the organization, then to admin review.
+  // Nobody is explicitly appointed on this project. Mirror `projectRoleFor`:
+  // members who hold the role organization-wide lead the project too, so they
+  // are the approvers.
+  const targetRole = isTeamLead ? ROLES.TEAM_LEAD : ROLES.MANAGER;
+  const membersWithRole = await Employee.find({
+    _id: { $in: project.members || [] },
+    organizationId: project.organizationId,
+    role: targetRole,
+    status: EMPLOYEE_STATUS.ACTIVE,
+  }).select("_id");
+  if (membersWithRole.length) return membersWithRole.map((m) => m._id);
+
+  // Still nobody — fall back to any active manager in the organization, then
+  // to admin review.
   const managers = await Employee.find({
     organizationId: project.organizationId,
     role: ROLES.MANAGER,
@@ -133,13 +208,11 @@ export const canManageTask = (task, actor, project) => {
   if (actor.userType === "admin") return true;
   const actorId = String(actor._id);
   if (
-    String(task.createdBy?._id || task.createdBy) === actorId &&
+    String(task.createdBy?.id) === actorId &&
     task.createdByModel === "Employee"
   ) {
     return true;
   }
   if (!project) return false;
-  return [...(project.managers || []), ...(project.teamLeads || [])].some(
-    (m) => String(m._id || m) === actorId,
-  );
+  return isProjectLead(project, actor);
 };

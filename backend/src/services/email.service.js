@@ -2,15 +2,6 @@ import nodemailer from "nodemailer";
 import { APP_NAME, RESET_OTP_EXPIRES_MS } from "../config/constant.js";
 import { passwordResetOtpEmail } from "../emails/passwordResetOtp.js";
 
-/**
- * Outbound mail over SMTP, configured entirely from the environment.
- *
- * Gmail is what this is pointed at, but nothing here is Gmail-specific — any
- * SMTP server works by changing SMTP_HOST/USER/PASS. Note that Gmail requires
- * MAIL_FROM to match the authenticated account (or one of its verified
- * aliases); a mismatched From is silently rewritten.
- */
-
 const { SMTP_HOST, SMTP_PORT, SMTP_SECURE, SMTP_USER, SMTP_PASS, MAIL_FROM } =
   process.env;
 
@@ -20,10 +11,6 @@ const fromAddress = MAIL_FROM || `${APP_NAME} <${SMTP_USER}>`;
 
 let transporter = null;
 
-/**
- * Built once, on first use. Creating it at import time would make every test
- * and every CLI script open an SMTP connection pool it never uses.
- */
 const getTransporter = () => {
   if (transporter) return transporter;
 
@@ -31,7 +18,7 @@ const getTransporter = () => {
   transporter = nodemailer.createTransport({
     host: SMTP_HOST,
     port,
-    // Port 465 is implicit TLS; 587 starts plaintext and upgrades via STARTTLS.
+
     secure: SMTP_SECURE ? SMTP_SECURE === "true" : port === 465,
     auth: { user: SMTP_USER, pass: SMTP_PASS },
     pool: true,
@@ -59,18 +46,22 @@ export const verifyMailTransport = async () => {
   }
 };
 
-/**
- * Sends one message. Resolves `false` rather than throwing when delivery fails,
- * because no caller should turn a mail outage into a failed API request.
- */
 export const sendMail = async ({ to, subject, html, text }) => {
   if (!isMailConfigured) {
-    console.error(`[mail] dropped "${subject}" to ${to} — SMTP is not configured`);
+    console.error(
+      `[mail] dropped "${subject}" to ${to} — SMTP is not configured`,
+    );
     return false;
   }
 
   try {
-    await getTransporter().sendMail({ from: fromAddress, to, subject, html, text });
+    await getTransporter().sendMail({
+      from: fromAddress,
+      to,
+      subject,
+      html,
+      text,
+    });
     return true;
   } catch (err) {
     console.error(`[mail] failed to send "${subject}" to ${to}:`, err.message);
@@ -78,15 +69,12 @@ export const sendMail = async ({ to, subject, html, text }) => {
   }
 };
 
-/**
- * Sends a password-reset OTP.
- *
- * Deliberately NOT awaited by its callers. Awaiting an SMTP round trip would
- * make `forgot-password` measurably slower for addresses that exist than for
- * addresses that do not — handing back, as a timing side channel, exactly the
- * account-enumeration answer the generic 200 response is designed to withhold.
- */
-export const sendPasswordResetOtp = ({ to, name, otp, organizationName }) => {
+export const sendPasswordResetOtp = async ({
+  to,
+  name,
+  otp,
+  organizationName,
+}) => {
   const message = passwordResetOtpEmail({
     appName: APP_NAME,
     recipientName: name,
@@ -95,8 +83,10 @@ export const sendPasswordResetOtp = ({ to, name, otp, organizationName }) => {
     organizationName,
   });
 
-  return sendMail({ to, ...message }).catch((err) => {
+  try {
+    return await sendMail({ to, ...message });
+  } catch (err) {
     console.error("[mail] password reset OTP dispatch failed:", err.message);
     return false;
-  });
+  }
 };

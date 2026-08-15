@@ -1,5 +1,7 @@
 import mongoose from "mongoose";
 import {
+  APPROVAL_STAGE,
+  APPROVAL_STAGES,
   TASK_STATUS,
   TASK_STATUSES,
   TASK_PRIORITY,
@@ -21,6 +23,25 @@ const attachmentSchema = new mongoose.Schema(
     uploadedAt: { type: Date, default: Date.now },
   },
   { _id: true },
+);
+
+/**
+ * Denormalized snapshot of whoever created the record. Carrying the name and
+ * role inline lets a client render "created by" without populating, at the cost
+ * of going stale if the person is later renamed or their role changes — `id` is
+ * the durable half, so read through it when currency matters.
+ */
+export const creatorSchema = new mongoose.Schema(
+  {
+    id: {
+      type: mongoose.Schema.Types.ObjectId,
+      required: true,
+      index: true,
+    },
+    name: { type: String, required: true },
+    role: { type: String, default: null },
+  },
+  { _id: false },
 );
 
 /**
@@ -75,12 +96,7 @@ const taskSchema = new mongoose.Schema(
     },
     // Set when the assignee explicitly accepts the assignment.
     assignmentAcceptedAt: { type: Date, default: null },
-    createdBy: {
-      type: mongoose.Schema.Types.ObjectId,
-      refPath: "createdByModel",
-      required: true,
-      index: true,
-    },
+    createdBy: { type: creatorSchema, required: true },
     createdByModel: {
       type: String,
       enum: ["Admin", "Employee"],
@@ -95,6 +111,14 @@ const taskSchema = new mongoose.Schema(
 
     // Approval workflow
     requiresApproval: { type: Boolean, default: false },
+    // Which gate a `pending_approval` task is waiting on. Null when no review
+    // is outstanding.
+    approvalStage: {
+      type: String,
+      enum: [...APPROVAL_STAGES, null],
+      default: null,
+      index: true,
+    },
     submittedAt: { type: Date, default: null },
     approvers: [{ type: mongoose.Schema.Types.ObjectId, ref: "Employee" }],
     reviewedBy: { type: mongoose.Schema.Types.ObjectId },
@@ -119,12 +143,15 @@ taskSchema.index({ title: "text", description: "text" });
 /** True when the task is past due and not in a terminal state. */
 taskSchema.virtual("isOverdue").get(function () {
   if (!this.dueDate) return false;
-  const terminal = [
+  const notRunning = [
     TASK_STATUS.COMPLETED,
     TASK_STATUS.CANCELLED,
     TASK_STATUS.REJECTED,
   ];
-  return !terminal.includes(this.status) && this.dueDate < new Date();
+  // A task still awaiting approval to start has not begun, so its due date is
+  // not yet ticking.
+  if (this.approvalStage === APPROVAL_STAGE.CREATION) return false;
+  return !notRunning.includes(this.status) && this.dueDate < new Date();
 });
 
 taskSchema.set("toJSON", { virtuals: true });
